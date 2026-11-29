@@ -103,9 +103,16 @@ jobs:
           name: ubuntu-latest-11
       - name: Get latest release version
         shell: bash
-        run:   |
-          export git_version_last="$(curl -i -o - --silent https://api.github.com/repos/OpenIdentityPlatform/OpenAM/releases/latest | grep -m1 "\"name\"" | cut -d\" -f4)" ; echo "last release: $git_version_last"
-          echo "release_version=$git_version_last" >> $GITHUB_ENV
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          release_version=$(gh api repos/OpenIdentityPlatform/OpenAM/releases/latest --jq '.tag_name // empty')
+          if [[ -z "$release_version" ]]; then
+            echo "::error::Latest OpenAM release is missing tag_name"
+            exit 1
+          fi
+          echo "last release: $release_version"
+          echo "release_version=$release_version" >> "$GITHUB_ENV"
       - name: Docker meta
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
