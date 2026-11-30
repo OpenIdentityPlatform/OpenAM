@@ -252,6 +252,18 @@ A host name that is a DNS alias of a realm is accepted as a valid host name, as 
 OpenAM now removes the host name of a server or site from the DNS aliases of the top-level realm when the server or site is deleted, or when the primary URL of the site changes, unless the URL of another server or site has the same host name. If the host name cannot be removed at that moment, for example because the DNS aliases or the URLs of the other servers and sites cannot be read or updated, the server or site is still deleted or its URL still changed, OpenAM logs an error in the `amSetupServlet` debug log, and the host name stays. Servers and sites deleted before the upgrade, and site URLs changed before it, have left their host names behind. Before promoting the upgrade, review the DNS aliases of every realm and remove the host names that are no longer in use or no longer under your control. If you added a server or site host name to the DNS aliases of the top-level realm yourself, for example the host name of a load balancer, add it again after you delete the last server or site that has it.
 ====
 
+==== Restlet Dependencies
+
+OpenAM now uses Restlet 2.5.2 from Maven Central. Custom extensions that declare Restlet Maven dependencies must use the `org.restlet` group ID instead of `org.restlet.jee` and align their Restlet versions with OpenAM. The Java package names remain `org.restlet`. Remove repository declarations for the previous Restlet Maven server from custom builds.
+
+Rebuild custom extensions against Restlet 2.5.2 before redeploying them. Replace calls to removed APIs such as `Application.getTaskService()` and references to removed fields such as `Role.ALL`.
+
+Restlet 2.5 no longer supports native XML component configuration. OpenAM ignores `WEB-INF/restlet.xml` and logs a startup warning when the file is present, including when the OAuth2 and UMA endpoints use their built-in applications. If your customized WAR keeps its own `web.xml`, copy the listener declaration for `org.forgerock.openam.rest.LegacyRestletConfigurationListener` from the shipped descriptor to enable the startup warning. A custom servlet that uses the OpenAM Restlet adapter also warns during initialization if it finds the file without a programmatic component or application configuration.
+
+Migrate the routes to a `Component` subclass with a public no-argument constructor. Register a separate `org.forgerock.openam.rest.jakarta.servlet.ServerServlet` with its own URL mapping and set its `org.restlet.component` init parameter to the component class. This preserves the built-in OAuth2 and UMA routes. If you set `org.restlet.component` on `ForgeRockRest`, both delegates use the specified component class and OpenAM stops attaching the built-in applications automatically. Explicitly attach the built-in applications your deployment needs.
+
+If your custom `web.xml` uses `<absolute-ordering>` without `<others/>`, add `<name>openam_restlet</name>` to the list. Replace an empty `<absolute-ordering/>` with `<absolute-ordering><name>openam_restlet</name></absolute-ordering>`. This lets the servlet container discover the Restlet initializer so it can preserve Java Util Logging (JUL) settings before application listeners run.
+
 ==== Restlet Servlet API
 
 [IMPORTANT]
