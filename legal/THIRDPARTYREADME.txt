@@ -319,19 +319,19 @@ Copyright: Copyright (C) 2009 The JSR-330 Expert Group
            Copyright 2005-2012 The Apache Software Foundation
 
 Version: org.restlet.ext.freemarker-2.5.2.jar
-Copyright: Copyright 2005-2012 Restlet S.A.S.
+Copyright: Copyright 2005-2024 Qlik
 
 Version: org.restlet.ext.jackson-2.5.2.jar
-Copyright: Copyright 2005-2012 Restlet S.A.S.
+Copyright: Copyright 2005-2024 Qlik
 
 Version: org.restlet.ext.json-2.5.2.jar
-Copyright: Copyright 2005-2012 Restlet S.A.S.
+Copyright: Copyright 2005-2024 Qlik
 
 Version: org.restlet.ext.xml-2.5.2.jar
-Copyright: Copyright 2005-2012 Restlet S.A.S.
+Copyright: Copyright 2005-2024 Qlik
 
 Version: org.restlet-2.5.2.jar
-Copyright: Copyright 2005-2012 Restlet S.A.S.
+Copyright: Copyright 2005-2024 Qlik
 
 Version: serializer-2.7.1.jar
 Copyright: Copyright 2001, 2002,2004 The Apache Software Foundation.
