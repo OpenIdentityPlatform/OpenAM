@@ -27,13 +27,16 @@ ifdef::env-site[]
 anchor:how-to-persist-openam-docker-container-data-between-restarts[]
 endif::[]
 
-Docker containers are stateless. So, if you want persist the OpenAM's configuration data, you need to specify a volume that maps `/usr/openam/config` container directory to a local directory. Example with `docker-compose.yaml`
+Restarting the same container preserves its writable layer. To keep the OpenAM configuration when you replace the container, mount persistent storage at `/usr/openam/config` before the initial setup. Reuse the same storage and hostname for the replacement.
+
+To store the configuration in `./openam-data` on the host, create the directory and give the container user (UID `1001`) write access. Mount it in `docker-compose.yaml` as follows.
 
 [source,yaml]
 ----
 services:
   openam:
     image: openidentityplatform/openam:latest
+    hostname: openam.example.org
     ports:
       - 8080:8080
       - 8085:8085
@@ -41,17 +44,17 @@ services:
       - ./openam-data:/usr/openam/config
 ----
 
-With `docker run` command:
+The equivalent bind mount with `docker run` uses the same host directory.
 
 ....
-docker run -v ./openam-data:/usr/openam/config \
+docker run -v "$PWD/openam-data:/usr/openam/config" \
     -h openam.example.org \
     -p 8080:8080 \
     --name openam \
     openidentityplatform/openam
 ....
 
-If you are facing permisson issues in Lunux, use a named volume
+To let Docker manage the storage and its initial permissions, use a named volume.
 
 ....
 docker volume create openam-data
@@ -64,3 +67,34 @@ docker run -v openam-data:/usr/openam/config \
     --name openam \
     openidentityplatform/openam
 ....
+
+=== Use a different path inside the container
+
+To change the host directory, replace `$PWD/openam-data` in the bind mount.
+To configure a new installation at a different path inside the container, use that path for the mount target, `OPENAM_DATA_DIR`, and both JVM properties in `CATALINA_OPTS`.
+The image sets `CATALINA_OPTS` at build time, so changing only `OPENAM_DATA_DIR` at startup leaves the JVM properties at their original values.
+When overriding `CATALINA_OPTS`, include any other Tomcat options your deployment needs.
+
+[source,bash]
+----
+docker run -h openam.example.org -p 8080:8080 --name openam \
+    -v "$PWD/openam-data:/srv/openam" \
+    -e OPENAM_DATA_DIR=/srv/openam \
+    -e CATALINA_OPTS='-server -Dcom.iplanet.services.configpath=/srv/openam -Dcom.sun.identity.configuration.directory=/srv/openam' \
+    openidentityplatform/openam
+----
+
+=== OpenAM 14.6.4
+
+In the published `14.6.4` image, both JVM properties are empty even at the default path. Version `14.6.5` includes the https://github.com/OpenIdentityPlatform/OpenAM/pull/385[Dockerfile fix].
+If an existing installation shows the setup wizard again, check the mounted directory for `boot.json` before running setup. The file matching `~/.openamcfg/AMConfig*` in the original container, if present, records the path used by that installation.
+
+To use `14.6.4` with the configuration in `./openam-data` on the host, mount that directory and set both JVM properties explicitly.
+
+[source,bash]
+----
+docker run -h openam.example.org -p 8080:8080 --name openam \
+    -v "$PWD/openam-data:/usr/openam/config" \
+    -e CATALINA_OPTS='-Xmx2048m -server -Dcom.iplanet.services.configpath=/usr/openam/config -Dcom.sun.identity.configuration.directory=/usr/openam/config' \
+    openidentityplatform/openam:14.6.4
+----
