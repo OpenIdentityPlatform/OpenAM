@@ -222,9 +222,19 @@ public class ResourceOwnerSessionValidator {
      */
     public void requireSessionForDeviceVerification(OAuth2Request request)
             throws ResourceOwnerAuthenticationRequired, AccessDeniedException, ServerException, NotFoundException {
+        requireSessionForDeviceVerification(request, null);
+    }
+
+    /** After a device-initiated login, honor the authentication chain on the submitted code. */
+    public void requireSessionForDeviceVerification(OAuth2Request request, String acrValues)
+            throws ResourceOwnerAuthenticationRequired, AccessDeniedException, ServerException, NotFoundException {
         SSOToken token = getResourceOwnerSession(request);
         try {
             if (token == null || !ssoTokenManager.isValidToken(token) || !isSessionInRealm(token, request)) {
+                throw authenticationRequired(request);
+            }
+            if (!isEmpty(acrValues) && chooseBestAcrValue(request, acrValues.split("\\s+")) != null
+                    && !setCurrentAcr(token, request, acrValues)) {
                 throw authenticationRequired(request);
             }
         } catch (SSOException | UnsupportedEncodingException | URISyntaxException e) {
@@ -332,7 +342,7 @@ public class ResourceOwnerSessionValidator {
      * If the user is already logged in when the OAuth2 request comes in with an acr_values parameter, we
      * look to see if they've already matched one. If they have, we set the acr value on the request.
      */
-    private void setCurrentAcr(SSOToken token, OAuth2Request request, String acrValuesStr)
+    private boolean setCurrentAcr(SSOToken token, OAuth2Request request, String acrValuesStr)
             throws NotFoundException, ServerException, SSOException, AccessDeniedException,
             UnsupportedEncodingException, URISyntaxException, ResourceOwnerAuthenticationRequired {
         Set<String> serviceUsedSet = AMAuthUtils.getAuthenticatedServices(token);
@@ -341,7 +351,7 @@ public class ResourceOwnerSessionValidator {
         Map<String, AuthenticationMethod> acrMap = settings.getAcrMapping();
         final Request req = request.getRequest();
 
-        String matchedAcr = UNMATCHED_ACR_VALUE;
+        String matchedAcr = null;
         for (String serviceUsed : serviceUsedSet) {
             for (String acr : acrValues) {
                 if (acrMap.containsKey(acr)) {
@@ -352,7 +362,8 @@ public class ResourceOwnerSessionValidator {
                 }
             }
         }
-        req.getAttributes().put(OAuth2Constants.JWTTokenParams.ACR, matchedAcr);
+        req.getAttributes().put(OAuth2Constants.JWTTokenParams.ACR, matchedAcr == null ? UNMATCHED_ACR_VALUE : matchedAcr);
+        return matchedAcr != null;
     }
 
     private ResourceOwnerAuthenticationRequired authenticationRequired(OAuth2Request request, SSOToken token)
@@ -380,7 +391,10 @@ public class ResourceOwnerSessionValidator {
         // exactly the shape GHSA-545c-rm35-2jj2 turns on: /oauth2/device/user no longer authorizes anything on
         // a GET, so the code would only survive into the query string of the form served after login, where it
         // could disagree with the code the user then types and get the submission refused.
-        String gotoUrl = request.<Request>getRequest().getResourceRef().toString();
+        String gotoUrl = request.getLoginReturnUrl();
+        if (gotoUrl == null) {
+            gotoUrl = request.getRequest().getResourceRef().toString();
+        }
         String acrValues = request.getParameter(ACR_VALUES);
         String realm = request.getParameter(OAuth2Constants.Custom.REALM);
         String moduleName = request.getParameter(MODULE);

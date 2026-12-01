@@ -36,6 +36,8 @@
  *     first visit takes them to login before they enter their code.
  */
 
+import { randomUUID } from "node:crypto";
+import { createDeviceRealm, deleteDeviceRealm, OIDC_CLIENT_SECRET } from "../common/oauth2-fixtures.mjs";
 import { test, expect } from "@playwright/test";
 import { OPENAM_BASE, getAdminToken, getAuthToken, submitXuiLogin, USERNAME, PASSWORD } from "../common/openam-commons.mjs";
 
@@ -45,6 +47,7 @@ const REALM = "root";
 const CLIENT_ID = "test_device_app";
 const CONSENT_CLIENT_ID = "test_device_explicit_consent_app";
 const SCOPE = "profile";
+const ROOT_OAUTH = `${OPENAM_BASE}/oauth2/realms/${REALM}`;
 const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
 
 /**
@@ -124,8 +127,11 @@ async function ensureDeviceClientExists(adminToken, request, clientId, isConsent
 
     const responseTypes = "com.forgerock.openam.oauth2provider.responseTypes";
     const existing = await request.get(path, { headers });
-    if (existing.ok() && (await existing.json())[responseTypes]?.includes("[0]=token")) {
-        return;
+    if (existing.ok()) {
+        const client = await existing.json();
+        if (client[responseTypes]?.includes("[0]=token") && client.isConsentImplied === isConsentImplied) {
+            return;
+        }
     }
     expect([200, 404]).toContain(existing.status());
 
@@ -146,12 +152,13 @@ async function ensureDeviceClientExists(adminToken, request, clientId, isConsent
 }
 
 /** Starts a device authorization, as the attacker's device would. */
-async function startDeviceAuthorization(request, clientId = CLIENT_ID) {
-    const response = await request.post(`${OPENAM_BASE}/oauth2/realms/${REALM}/device/code`, {
+async function startDeviceAuthorization(request, clientId = CLIENT_ID, endpoint = ROOT_OAUTH, parameters = {}) {
+    const response = await request.post(`${endpoint}/device/code`, {
         form: {
             client_id: clientId,
             response_type: "token",
             scope: SCOPE,
+            ...parameters,
         },
         headers: { "Accept": "application/json" },
     });
@@ -164,11 +171,12 @@ async function startDeviceAuthorization(request, clientId = CLIENT_ID) {
 }
 
 /** One poll of the token endpoint, exactly as the waiting device would do it. */
-function pollForTokens(request, deviceCode, clientId = CLIENT_ID) {
-    return request.post(`${OPENAM_BASE}/oauth2/realms/${REALM}/access_token`, {
+function pollForTokens(request, deviceCode, clientId = CLIENT_ID, endpoint = ROOT_OAUTH, clientSecret) {
+    return request.post(`${endpoint}/access_token`, {
         form: {
             grant_type: DEVICE_GRANT,
             client_id: clientId,
+            ...(clientSecret && { client_secret: clientSecret }),
             device_code: deviceCode,
         },
         headers: { "Accept": "application/json" },
@@ -179,8 +187,8 @@ function pollForTokens(request, deviceCode, clientId = CLIENT_ID) {
  * Asserts the device code has not been bound to anyone. A poll that arrives inside the provider's poll
  * interval answers "slow_down" instead of "authorization_pending"; both mean the same thing here - no tokens.
  */
-async function expectStillPending(request, deviceCode, because, clientId = CLIENT_ID) {
-    const response = await pollForTokens(request, deviceCode, clientId);
+async function expectStillPending(request, deviceCode, because, clientId = CLIENT_ID, endpoint = ROOT_OAUTH, clientSecret) {
+    const response = await pollForTokens(request, deviceCode, clientId, endpoint, clientSecret);
     expect(response.status(), because).toBe(400);
     const body = await response.json();
     expect(["authorization_pending", "slow_down"], because).toContain(body.error);
@@ -388,6 +396,107 @@ test.describe("OAuth2 device verification endpoint", () => {
             expect(await tokens.json()).toHaveProperty("access_token");
         });
     }
+
+    test.describe("Verification in a child realm on a shared hostname", () => {
+        let realm, admin, realmUrl, oauthUrl, username;
+        const clientId = "device_verification_client";
+        const chain = "DeviceVerificationChain";
+
+        test.beforeAll(async ({ request }) => {
+            admin = await getAdminToken(request);
+            realm = `deviceverify${randomUUID().replaceAll("-", "")}`;
+            username = `user${realm}`;
+            ({ realmUrl, oauthUrl } = await createDeviceRealm(admin, request, realm, clientId,
+                { username, password: PASSWORD }, {
+                    userpassword: OIDC_CLIENT_SECRET,
+                    "com.forgerock.openam.oauth2provider.clientType": "Confidential",
+                    "com.forgerock.openam.oauth2provider.tokenEndPointAuthMethod": "client_secret_post",
+                    "com.forgerock.openam.oauth2provider.responseTypes": ["[0]=token"],
+                    "com.forgerock.openam.oauth2provider.scopes": ["[0]=profile", "[1]=openid"],
+                    "com.forgerock.openam.oauth2provider.idTokenSignedResponseAlg": "RS256",
+                }));
+
+            const headers = { iPlanetDirectoryPro: admin, "Accept-API-Version": "protocol=1.0,resource=1.0" };
+            const created = await request.post(`${realmUrl}/realm-config/authentication/chains?_action=create`, {
+                headers,
+                data: { _id: chain, authChainConfiguration: [{ module: "DataStore", criteria: "REQUIRED" }] },
+            });
+            expect(created.ok(), `create device login chain: ${await created.text()}`).toBeTruthy();
+            const provider = `${realmUrl}/realm-config/services/oauth-oidc`;
+            const config = await (await request.get(provider, { headers })).json();
+            config.advancedOIDCConfig.loaMapping = { device: chain };
+            config.advancedOAuth2Config.supportedScopes = [SCOPE, "openid"];
+            const updated = await request.put(provider, { headers, data: config });
+            expect(updated.ok(), `configure device ACR: ${await updated.text()}`).toBeTruthy();
+        });
+
+        test.afterAll(async ({ request }) => {
+            if (admin && realm) await deleteDeviceRealm(admin, request, realm, username);
+        });
+
+        test("The issued URI logs the user into the issuing realm", async ({ page, request }) => {
+            const code = await startDeviceAuthorization(request, clientId, oauthUrl);
+            await page.goto(code.verification_uri);
+            await submitXuiLogin(page, username, PASSWORD);
+            await submitUserCodeForm(page, code.user_code);
+            await expect(page.getByRole("heading", { name: "Done!" })).toBeVisible();
+            expect((await pollForTokens(request, code.device_code, clientId, oauthUrl, OIDC_CLIENT_SECRET)).ok()).toBeTruthy();
+        });
+
+        test("An existing child session can verify through the legacy URI", async ({ page, request }) => {
+            const code = await startDeviceAuthorization(request, clientId, oauthUrl);
+            const login = await request.post(`${realmUrl}/authenticate`, { headers: {
+                "X-OpenAM-Username": username, "X-OpenAM-Password": PASSWORD,
+                "Accept-API-Version": "resource=2.0,protocol=1.0", "Content-Type": "application/json",
+            } });
+            expect(login.ok()).toBeTruthy();
+            await page.context().addCookies([{ name: "iPlanetDirectoryPro", value: (await login.json()).tokenId,
+                url: new URL(OPENAM_BASE).origin }]);
+            await page.goto(`${OPENAM_BASE}/oauth2/device/user`);
+            await submitUserCodeForm(page, code.user_code);
+            await expect(page.getByRole("heading", { name: "Done!" })).toBeVisible();
+            expect((await pollForTokens(request, code.device_code, clientId, oauthUrl, OIDC_CLIENT_SECRET)).ok()).toBeTruthy();
+        });
+
+        async function expectDeviceAcr(request, deviceCode) {
+            const exchange = await pollForTokens(request, deviceCode, clientId, oauthUrl, OIDC_CLIENT_SECRET);
+            expect(exchange.ok(), `exchange approved device code: ${exchange.status()}`).toBeTruthy();
+            const { id_token } = await exchange.json();
+            const claims = JSON.parse(Buffer.from(id_token.split(".")[1], "base64url").toString("utf8"));
+            expect(claims.acr).toBe("device");
+        }
+
+        test("The issued URI selects the mapped chain at the first login", async ({ page, request }) => {
+            const code = await startDeviceAuthorization(request, clientId, oauthUrl, { acr_values: "device", scope: "openid" });
+            const redirect = page.waitForResponse(r => r.url() === code.verification_uri && r.status() === 303);
+            await page.goto(code.verification_uri);
+            expect(new URL((await redirect).headers().location).searchParams.get("service")).toBe(chain);
+            await submitXuiLogin(page, username, PASSWORD);
+            await submitUserCodeForm(page, code.user_code);
+            await expect(page.getByRole("heading", { name: "Done!" })).toBeVisible();
+            await expectDeviceAcr(request, code.device_code);
+        });
+
+        test("A mapped chain resumes the submitted code after authentication", async ({ page, request }) => {
+            const code = await startDeviceAuthorization(request, clientId, oauthUrl, { acr_values: "device", scope: "openid" });
+            // The generic address used by a bookmark has no hint about the chain for this particular code.
+            const bookmark = new URL(code.verification_uri);
+            bookmark.searchParams.delete("acr_values");
+            await page.goto(bookmark.href);
+            await submitXuiLogin(page, username, PASSWORD);
+            const submission = await submitUserCodeForm(page, code.user_code);
+            const login = new URL(submission.headers().location);
+            expect(login.searchParams.get("service")).toBe(chain);
+            expect(login.searchParams.get("goto")).not.toContain(code.user_code);
+            await expectStillPending(request, code.device_code, "the mapped login is pending", clientId, oauthUrl, OIDC_CLIENT_SECRET);
+            await submitXuiLogin(page, username, PASSWORD);
+            await expect(page.locator("#deviceUserCode")).toHaveValue(code.user_code);
+            await expectStillPending(request, code.device_code, "return from login is read-only", clientId, oauthUrl, OIDC_CLIENT_SECRET);
+            await page.locator('button[type="submit"]').click();
+            await expect(page.getByRole("heading", { name: "Done!" })).toBeVisible();
+            await expectDeviceAcr(request, code.device_code);
+        });
+    });
 
     /**
      * The dev guide's curl example repeats the user code in the query string and in the body. Refusing a

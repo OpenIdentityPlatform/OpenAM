@@ -21,6 +21,7 @@ import static org.assertj.core.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -30,6 +31,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpSession;
 import java.net.URI;
 import java.util.Collections;
 import java.util.Map;
@@ -505,6 +507,7 @@ public class DeviceCodeVerificationResourceCsrfTest {
 
     @Test
     public void shouldRedirectToLoginBeforeRenderingTheCodeForm() throws Exception {
+        givenARequestTo(ENDPOINT + "?realm=%2Fchild");
         URI login = URI.create("https://login.example.com/");
         doThrow(new ResourceOwnerAuthenticationRequired(login)).when(resourceOwnerSessionValidator)
                 .requireSessionForDeviceVerification(o2request);
@@ -514,6 +517,49 @@ public class DeviceCodeVerificationResourceCsrfTest {
         assertThat(response.getLocationRef().toString()).isEqualTo(login.toString());
         assertThat(response.getCacheDirectives()).contains(CacheDirective.noStore());
         verify(csrfProtection, never()).createCsrfToken(o2request);
+    }
+
+    @Test
+    public void shouldShowTheCodeFormBeforeCheckingTheRealmOnALegacyAddress() throws Exception {
+        doThrow(new ResourceOwnerAuthenticationRequired(URI.create("https://login.example.com/root")))
+                .when(resourceOwnerSessionValidator).requireSessionForDeviceVerification(o2request);
+
+        assertThat(resource.userCodeForm()).isSameAs(page);
+        assertThat(renderedFormDataModel()).containsEntry("csrf", CSRF_TOKEN);
+    }
+
+    @Test
+    public void loginReturnShouldRestoreOnlyTheSubmittingBrowsersCodeUntilItIsApproved() throws Exception {
+        HttpSession session = mock(HttpSession.class);
+        Map<String, Object> attributes = new ConcurrentHashMap<>();
+        doAnswer(call -> attributes.get(call.getArgument(0))).when(session).getAttribute(anyString());
+        doAnswer(call -> attributes.put(call.getArgument(0), call.getArgument(1)))
+                .when(session).setAttribute(anyString(), any());
+        String flowId = DeviceVerificationFlow.save(session, "/", deviceCode);
+        givenARequestTo(ENDPOINT + "?realm=%2F&device_flow=" + flowId);
+        when(o2request.<String>getParameter("realm")).thenReturn("/");
+
+        // A return address copied to another browser cannot restore the first browser's submission.
+        assertThat(resource.userCodeForm()).isNull();
+        assertThat(response.getLocationRef().getQueryAsForm().getFirstValue("device_flow")).isNull();
+        when(servletRequest.getSession(false)).thenReturn(session);
+        assertThat(resource.userCodeForm()).isNull();
+        when(servletRequest.isRequestedSessionIdFromCookie()).thenReturn(true);
+        assertThat(resource.userCodeForm()).isSameAs(page);
+        assertThat(renderedFormDataModel()).containsEntry("userCode", USER_CODE).containsEntry("csrf", CSRF_TOKEN);
+        assertDeviceCodeNotAuthorized();
+
+        givenConsentIsImplied();
+        deviceCode.setAcrValues("device");
+        when(o2request.getQueryParameter("device_flow")).thenReturn(flowId);
+        doAnswer(call -> {
+            restletRequest.getAttributes().put("acr", "device");
+            return null;
+        }).when(resourceOwnerSessionValidator).requireSessionForDeviceVerification(o2request, "device");
+        resource.verify(null);
+        assertThat(deviceCode.isAuthorized()).isTrue();
+        assertThat(deviceCode.getAcrValues()).isEqualTo("device");
+        assertThat(DeviceVerificationFlow.find(session, flowId)).isNull();
     }
 
     /** The address the redirect above leads to: no code in the query string, so the form is served. */

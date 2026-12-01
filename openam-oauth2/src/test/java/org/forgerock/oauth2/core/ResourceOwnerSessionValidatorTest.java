@@ -37,6 +37,7 @@ import com.sun.identity.authentication.AuthContext;
 import freemarker.template.Configuration;
 import freemarker.template.Template;
 import org.forgerock.oauth2.core.exceptions.BadRequestException;
+import com.sun.identity.authentication.util.ISAuthConstants;
 import org.forgerock.oauth2.core.exceptions.InteractionRequiredException;
 import org.forgerock.oauth2.core.exceptions.ResourceOwnerAuthenticationRequired;
 import org.forgerock.oauth2.core.exceptions.ServerException;
@@ -296,6 +297,25 @@ public class ResourceOwnerSessionValidatorTest {
 
         // Then
         assertTrue(loginUri.getQuery().contains("service=" + service));
+    }
+
+    @Test
+    public void deviceLoginShouldCompleteTheMappedChainAndRecordItsAcr() throws Exception {
+        mockRequestRef();
+        mockSSOToken(ACTIVE_SESSION_TOKEN);
+        mockSSOTokenValid(ACTIVE_SESSION_TOKEN);
+        mockRequestAcrValues("device");
+        mockAcrValuesMap(Collections.singletonMap("device",
+                new OpenAMAuthenticationMethod("DeviceChain", AuthContext.IndexType.SERVICE)));
+        given(ACTIVE_SESSION_TOKEN.getProperty(ISAuthConstants.SERVICE)).willReturn("DefaultChain");
+
+        ResourceOwnerAuthenticationRequired login = expectThrows(ResourceOwnerAuthenticationRequired.class,
+                () -> resourceOwnerSessionValidator.requireSessionForDeviceVerification(mockOAuth2Request, "device"));
+        assertTrue(login.getRedirectUri().getQuery().contains("service=DeviceChain"));
+
+        given(ACTIVE_SESSION_TOKEN.getProperty(ISAuthConstants.SERVICE)).willReturn("DeviceChain");
+        resourceOwnerSessionValidator.requireSessionForDeviceVerification(mockOAuth2Request, "device");
+        assertEquals(restletRequest.getAttributes().get("acr"), "device");
     }
 
     @Test

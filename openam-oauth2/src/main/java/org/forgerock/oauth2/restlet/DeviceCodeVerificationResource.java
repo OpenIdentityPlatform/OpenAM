@@ -23,6 +23,7 @@ import static org.forgerock.openam.utils.Time.currentTimeMillis;
 import jakarta.inject.Inject;
 import jakarta.inject.Named;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpSession;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -176,9 +177,18 @@ public class DeviceCodeVerificationResource extends ConsentRequiredResource {
             return getUserCodeForm(request, "not_found");
         }
 
+        final String flowId = request.getQueryParameter(DeviceVerificationFlow.PARAMETER);
+        final DeviceVerificationFlow flow = findFlow(flowId);
+        if (flowId != null && (flow == null || !flow.accepts(deviceCode))) {
+            return getUserCodeForm(request, "not_found");
+        }
         addRequestParamsFromDeviceCode(restletRequest, deviceCode);
+        request.setLoginReturnUrl(() -> loginReturnUrl(request, deviceCode));
 
         try {
+            if (flow != null && StringUtils.isNotEmpty(deviceCode.getAcrValues())) {
+                resourceOwnerSessionValidator.requireSessionForDeviceVerification(request, deviceCode.getAcrValues());
+            }
             OAuth2ProviderSettings providerSettings = providerSettingsFactory.get(request);
             ClientRegistration clientRegistration =
                  clientRegistrationStore.get(request.<String>getParameter(CLIENT_ID), request);
@@ -225,8 +235,8 @@ public class DeviceCodeVerificationResource extends ConsentRequiredResource {
             throw new OAuth2RestletException(400, "invalid_request", e.getMessage(),
                     request.<String>getParameter("redirect_uri"), request.<String>getParameter("state"));
         } catch (ResourceOwnerAuthenticationRequired e) {
-            throw new OAuth2RestletException(e.getStatusCode(), e.getError(), e.getMessage(),
-                    e.getRedirectUri().toString(), null);
+            redirectSeeOther(e.getRedirectUri().toString());
+            return null;
         } catch (ResourceOwnerConsentRequired e) {
             return representation.getRepresentation(getContext(), request, "authorize.ftl",
                     getDataModel(e, request));
@@ -239,6 +249,9 @@ public class DeviceCodeVerificationResource extends ConsentRequiredResource {
                     e.getParameterLocation());
         }
 
+        if (flow != null) {
+            DeviceVerificationFlow.remove(ServletUtils.getRequest(restletRequest).getSession(false), flowId);
+        }
         return getTemplateRepresentation(THANKS_PAGE, request, null);
     }
 
@@ -259,7 +272,7 @@ public class DeviceCodeVerificationResource extends ConsentRequiredResource {
      * page of the device verification flow that posts back to this endpoint, so it is the only place a token
      * needs to be issued from. A cross-origin page can read neither the token nor the cookie backing it.
      *
-     * <p>The form is deliberately left empty. Nothing distinguishes a user code the resource owner chose from
+     * <p>The initial form is deliberately left empty. Nothing distinguishes a user code the resource owner chose from
      * one a foreign page chose for them - {@code /oauth2/device/code} answers with a bare
      * {@code verification_uri} and never issues a {@code verification_uri_complete}, so the endpoint has no
      * legitimate producer of such a link to recognise - and filling the code in would turn this page into a
@@ -418,6 +431,23 @@ public class DeviceCodeVerificationResource extends ConsentRequiredResource {
             redirectSeeOther(withoutUserCode);
             return null;
         }
+        Reference address = getRequest().getResourceRef();
+        Form query = address.getQueryAsForm();
+        String flowId = query.getFirstValue(DeviceVerificationFlow.PARAMETER);
+        DeviceVerificationFlow flow = findFlow(flowId);
+        String realm = request.getParameter(OAuth2Constants.Custom.REALM);
+        if (flowId != null && (flow == null || !flow.realm.equals(realm))) {
+            redirectSeeOther(verificationAddress(request));
+            return null;
+        }
+        // On the old unqualified address the hostname can identify root even for a child realm's code.
+        // Leave realm selection to the POST, just as for codes issued before qualified URLs were introduced.
+        String path = address.getPath();
+        if (flow == null && StringUtils.isBlank(query.getFirstValue(OAuth2Constants.Custom.REALM))
+                && (path.endsWith("/oauth2/device/user") || path.endsWith("/oauth2/device/user/"))) {
+            return getUserCodeForm(request);
+        }
+        request.setLoginReturnUrl(() -> flow == null ? loginReturnUrl(request, null) : address.toString());
         try {
             resourceOwnerSessionValidator.requireSessionForDeviceVerification(request);
         } catch (ResourceOwnerAuthenticationRequired e) {
@@ -427,7 +457,39 @@ public class DeviceCodeVerificationResource extends ConsentRequiredResource {
             throw new OAuth2RestletException(e.getStatusCode(), e.getError(), e.getMessage(),
                     request.<String>getParameter("state"));
         }
+        if (flow != null && flow.userCode != null) {
+            Map<String, String> values = new HashMap<>();
+            values.put("userCode", flow.userCode);
+            values.put("csrf", csrfProtection.createCsrfToken(request));
+            return getTemplateRepresentation(FORM, request, null, values);
+        }
         return getUserCodeForm(request);
+    }
+
+    private Reference verificationAddress(OAuth2Request request) {
+        return DeviceCodeResource.defaultVerificationAddress(getRootUrl(request),
+                request.getParameter(OAuth2Constants.Custom.REALM));
+    }
+
+    private DeviceVerificationFlow findFlow(String id) {
+        if (id == null) {
+            return null;
+        }
+        HttpServletRequest servlet = ServletUtils.getRequest(getRequest());
+        return servlet.isRequestedSessionIdFromCookie()
+                ? DeviceVerificationFlow.find(servlet.getSession(false), id) : null;
+    }
+
+    private String loginReturnUrl(OAuth2Request request, DeviceCode code) {
+        Reference address = verificationAddress(request);
+        HttpServletRequest servlet = ServletUtils.getRequest(getRequest());
+        HttpSession session = servlet.getSession();
+        if (servlet.isRequestedSessionIdFromURL()) {
+            servlet.changeSessionId();
+        }
+        String id = DeviceVerificationFlow.save(session, request.getParameter(OAuth2Constants.Custom.REALM), code);
+        address.addQueryParameter(DeviceVerificationFlow.PARAMETER, id);
+        return address.toString();
     }
 
     /**
