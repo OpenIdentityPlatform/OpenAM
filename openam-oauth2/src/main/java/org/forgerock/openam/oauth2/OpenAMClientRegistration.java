@@ -146,7 +146,12 @@ public class OpenAMClientRegistration implements OpenIdConnectClientRegistration
      */
     @Override
     public Set<URI> getRedirectUris() {
-        return new HashSet<>(getRedirectUrisForMatching());
+        // Sizing the set before URI deduplication can change the first host used for existing pairwise subjects.
+        Set<URI> redirectUris = new HashSet<>();
+        for (URI uri : getRedirectUrisForMatching()) {
+            redirectUris.add(uri);
+        }
+        return redirectUris;
     }
 
     @Override

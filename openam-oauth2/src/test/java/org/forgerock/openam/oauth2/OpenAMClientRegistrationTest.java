@@ -380,6 +380,29 @@ public class OpenAMClientRegistrationTest {
                 "AES");
     }
 
+    @Test
+    public void preservesPairwiseSubjectForMixedCaseRedirectUris() throws Exception {
+        setUpAgentWithAttribute(SUBJECT_TYPE, "pairwise");
+        setUpAgentWithAttribute(SECTOR_IDENTIFIER_URI);
+        given(providerSettings.getHashSalt()).willReturn("fixture-salt");
+
+        // Thirteen spellings represent twelve distinct URIs at the default HashSet resize threshold.
+        String[] redirects = new String[13];
+        for (int i = 0; i < 12; i++) {
+            String host = i % 2 == 0 ? "app.example.org" : "APP.example.org";
+            redirects[i] = "[" + i + "]=https://" + host + "/cb" + i;
+        }
+        redirects[12] = "[12]=https://APP.example.org/cb0";
+        setUpAgentWithAttribute(OAuth2Constants.OAuth2Client.REDIRECT_URI, redirects);
+
+        // The subject previously issued for this profile used the lowercase host.
+        assertThat(clientRegistration.getSubValue("fixture-user", providerSettings))
+                .isEqualTo("iWrro/LDj5FBZ5dqYk/MqYS3Y8PZxzRLSj67mq1w3iY=");
+        RedirectUriValidator validator = new RedirectUriValidator();
+        validator.validate(clientRegistration, "https://app.example.org/cb0");
+        validator.validate(clientRegistration, "https://APP.example.org/cb0");
+    }
+
     // --- #1230: pairwise sub for loopback redirect uris registered with a port pattern -------------
 
     @Test
