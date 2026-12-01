@@ -150,20 +150,8 @@ public class ResourceOwnerSessionValidator {
         SSOToken token = getResourceOwnerSession(request);
         try {
             if (token != null && ssoTokenManager.isValidToken(token)) {
-                try {
-                    // As the organization in the token is stored in lowercase, we need to lower case the auth2realm
-                    String auth2Realm = dnWrapper.orgNameToDN(
-                            realmNormaliser.normalise((String) request.getParameter("realm"))).toLowerCase();
-                    String tokenRealm = token.getProperty("Organization");
-
-                    // auth2Realm can't be null as we would have an error earlier
-                    if (!auth2Realm.equals(tokenRealm)){
-                        throw authenticationRequired(request);
-                    }
-                } catch (SSOException e) {
-                    throw new AccessDeniedException(e);
-                } catch (org.forgerock.json.resource.NotFoundException e) {
-                    throw new NotFoundException(e.getMessage());
+                if (!isSessionInRealm(token, request)) {
+                    throw authenticationRequired(request);
                 }
 
                 if (openIdPrompt.containsLogin()) {
@@ -219,6 +207,38 @@ public class ResourceOwnerSessionValidator {
             }
         } catch (SSOException | UnsupportedEncodingException | URISyntaxException e) {
             throw new AccessDeniedException(e);
+        }
+    }
+
+    /**
+     * Requires a session in the verification realm before asking for a device's user code.
+     * Client-specific checks such as max_age are performed by {@link #validate} once the code identifies the client.
+     *
+     * @param request the verification request
+     * @throws ResourceOwnerAuthenticationRequired if the browser needs to log in
+     * @throws AccessDeniedException if the session or login URL cannot be used
+     * @throws ServerException if the provider is misconfigured
+     * @throws NotFoundException if the realm or its provider is missing
+     */
+    public void requireSessionForDeviceVerification(OAuth2Request request)
+            throws ResourceOwnerAuthenticationRequired, AccessDeniedException, ServerException, NotFoundException {
+        SSOToken token = getResourceOwnerSession(request);
+        try {
+            if (token == null || !ssoTokenManager.isValidToken(token) || !isSessionInRealm(token, request)) {
+                throw authenticationRequired(request);
+            }
+        } catch (SSOException | UnsupportedEncodingException | URISyntaxException e) {
+            throw new AccessDeniedException(e);
+        }
+    }
+
+    private boolean isSessionInRealm(SSOToken token, OAuth2Request request) throws SSOException, NotFoundException {
+        try {
+            String realm = realmNormaliser.normalise(request.getParameter(OAuth2Constants.Custom.REALM));
+            // The token stores the organisation DN in lowercase.
+            return dnWrapper.orgNameToDN(realm).toLowerCase().equals(token.getProperty("Organization"));
+        } catch (org.forgerock.json.resource.NotFoundException e) {
+            throw new NotFoundException(e.getMessage());
         }
     }
 

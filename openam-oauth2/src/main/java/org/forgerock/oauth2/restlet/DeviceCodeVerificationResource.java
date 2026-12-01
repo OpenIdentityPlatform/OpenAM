@@ -393,7 +393,7 @@ public class DeviceCodeVerificationResource extends ConsentRequiredResource {
 
     /**
      * Handles GET requests to the OAuth2 device/user endpoint, returning a form to allow the user to submit their
-     * user code.
+     * user code after authenticating in the verification realm.
      *
      * <p>A GET never acts on a user code, whatever the request carries. It is the one request a foreign origin
      * can make the resource owner's browser send with its session cookie attached - {@code SameSite=Lax} blocks
@@ -406,16 +406,26 @@ public class DeviceCodeVerificationResource extends ConsentRequiredResource {
      * address that carries no code makes the query string that reaches the POST the user's own.</p>
      *
      * @return The form to allow the user to submit their user code, or {@code null} if the request is being
-     * redirected to the same address without its user code.
+     * redirected to the same address without its user code or to login.
+     * @throws OAuth2RestletException if checking the session or resolving the login URL fails.
      */
     @Get
-    public Representation userCodeForm() {
+    public Representation userCodeForm() throws OAuth2RestletException {
         preventCaching();
         final OAuth2Request request = requestFactory.create(getRequest());
         final Reference withoutUserCode = withoutUserCode(request);
         if (withoutUserCode != null) {
             redirectSeeOther(withoutUserCode);
             return null;
+        }
+        try {
+            resourceOwnerSessionValidator.requireSessionForDeviceVerification(request);
+        } catch (ResourceOwnerAuthenticationRequired e) {
+            redirectSeeOther(e.getRedirectUri().toString());
+            return null;
+        } catch (OAuth2Exception e) {
+            throw new OAuth2RestletException(e.getStatusCode(), e.getError(), e.getMessage(),
+                    request.<String>getParameter("state"));
         }
         return getUserCodeForm(request);
     }

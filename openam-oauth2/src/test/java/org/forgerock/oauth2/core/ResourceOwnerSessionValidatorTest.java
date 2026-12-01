@@ -164,6 +164,44 @@ public class ResourceOwnerSessionValidatorTest {
     }
 
     @Test
+    public void deviceFormShouldRequireLoginWithoutASession() throws Exception {
+        mockRequestRef();
+        mockSSOToken(NO_SESSION_TOKEN);
+        mockCustomLoginUrlTemplate("https://login.example.org/?goto=${goto}");
+
+        ResourceOwnerAuthenticationRequired login = expectThrows(ResourceOwnerAuthenticationRequired.class,
+                () -> resourceOwnerSessionValidator.requireSessionForDeviceVerification(mockOAuth2Request));
+        assertEquals(login.getRedirectUri().getHost(), "login.example.org");
+        assertEquals(login.getRedirectUri().getQuery(), "goto=" + restletRequest.getResourceRef());
+    }
+
+    @Test(expectedExceptions = ResourceOwnerAuthenticationRequired.class)
+    public void deviceFormShouldRequireLoginWithAnExpiredSession() throws Exception {
+        mockRequestRef();
+        mockSSOToken(ACTIVE_SESSION_TOKEN);
+
+        resourceOwnerSessionValidator.requireSessionForDeviceVerification(mockOAuth2Request);
+    }
+
+    @Test(expectedExceptions = ResourceOwnerAuthenticationRequired.class)
+    public void deviceFormShouldRequireLoginWithASessionFromAnotherRealm() throws Exception {
+        mockRequestRef();
+        mockSSOToken(ACTIVE_SESSION_TOKEN);
+        mockSSOTokenValid(ACTIVE_SESSION_TOKEN);
+        given(ACTIVE_SESSION_TOKEN.getProperty("Organization")).willReturn("o=other");
+
+        resourceOwnerSessionValidator.requireSessionForDeviceVerification(mockOAuth2Request);
+    }
+
+    @Test
+    public void deviceFormShouldAcceptARealmSessionBeforeTheClientIsKnown() throws Exception {
+        mockSSOToken(ACTIVE_SESSION_TOKEN);
+        mockSSOTokenValid(ACTIVE_SESSION_TOKEN);
+
+        resourceOwnerSessionValidator.requireSessionForDeviceVerification(mockOAuth2Request);
+    }
+
+    @Test
     public void shouldForceReauthenticationWhenLoginPromptIsPresent() throws Exception {
 
         //Given

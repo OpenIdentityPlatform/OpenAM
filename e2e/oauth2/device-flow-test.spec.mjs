@@ -33,16 +33,17 @@
  *   - the user code form the endpoint renders still completes the flow, because it carries a CSRF token, and
  *     a non-browser client can complete it by submitting its own session id as that token;
  *   - the flow still completes for a visitor who is not logged in yet, which is the normal way in: their
- *     submission is sent to login and comes back here, and neither leg may smuggle a user code along.
+ *     first visit takes them to login before they enter their code.
  */
 
 import { test, expect } from "@playwright/test";
-import { OPENAM_BASE, getAdminToken, getAuthToken, USERNAME, PASSWORD } from "../common/openam-commons.mjs";
+import { OPENAM_BASE, getAdminToken, getAuthToken, submitXuiLogin, USERNAME, PASSWORD } from "../common/openam-commons.mjs";
 
 const REALM = "root";
 // A public client (token endpoint auth method "none") with implied consent - the combination that selects
 // the skip-consent branch, and the one an attacker needs no secret to drive.
 const CLIENT_ID = "test_device_app";
+const CONSENT_CLIENT_ID = "test_device_explicit_consent_app";
 const SCOPE = "profile";
 const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
 
@@ -113,18 +114,20 @@ async function ensureClientsCanSkipConsent(adminToken, request) {
     throw new Error(`could not enable implied consent on the realm's OAuth2 provider: ${lastFailure}`);
 }
 
-async function ensureDeviceClientExists(adminToken, request) {
-    const path = `${OPENAM_BASE}/json/realms/${REALM}/realm-config/agents/OAuth2Client/${CLIENT_ID}`;
+async function ensureDeviceClientExists(adminToken, request, clientId, isConsentImplied) {
+    const path = `${OPENAM_BASE}/json/realms/${REALM}/realm-config/agents/OAuth2Client/${clientId}`;
     const headers = {
         "iPlanetDirectoryPro": adminToken,
         "Content-Type": "application/json",
         "Accept-API-Version": "protocol=2.0,resource=1.0",
     };
 
+    const responseTypes = "com.forgerock.openam.oauth2provider.responseTypes";
     const existing = await request.get(path, { headers });
-    if (existing.ok()) {
+    if (existing.ok() && (await existing.json())[responseTypes]?.includes("[0]=token")) {
         return;
     }
+    expect([200, 404]).toContain(existing.status());
 
     const created = await request.put(path, {
         headers,
@@ -133,9 +136,9 @@ async function ensureDeviceClientExists(adminToken, request) {
             "com.forgerock.openam.oauth2provider.scopes": [`[0]=${SCOPE}`],
             "com.forgerock.openam.oauth2provider.defaultScopes": [`[0]=${SCOPE}`],
             "com.forgerock.openam.oauth2provider.grantTypes": [`[0]=${DEVICE_GRANT}`],
-            "com.forgerock.openam.oauth2provider.responseTypes": ["[0]=device_code"],
+            [responseTypes]: ["[0]=token"],
             "com.forgerock.openam.oauth2provider.tokenEndPointAuthMethod": "none",
-            "isConsentImplied": true,
+            isConsentImplied,
             "sunIdentityServerDeviceStatus": "Active",
         },
     });
@@ -143,11 +146,11 @@ async function ensureDeviceClientExists(adminToken, request) {
 }
 
 /** Starts a device authorization, as the attacker's device would. */
-async function startDeviceAuthorization(request) {
+async function startDeviceAuthorization(request, clientId = CLIENT_ID) {
     const response = await request.post(`${OPENAM_BASE}/oauth2/realms/${REALM}/device/code`, {
         form: {
-            client_id: CLIENT_ID,
-            response_type: "device_code",
+            client_id: clientId,
+            response_type: "token",
             scope: SCOPE,
         },
         headers: { "Accept": "application/json" },
@@ -161,11 +164,11 @@ async function startDeviceAuthorization(request) {
 }
 
 /** One poll of the token endpoint, exactly as the waiting device would do it. */
-function pollForTokens(request, deviceCode) {
+function pollForTokens(request, deviceCode, clientId = CLIENT_ID) {
     return request.post(`${OPENAM_BASE}/oauth2/realms/${REALM}/access_token`, {
         form: {
             grant_type: DEVICE_GRANT,
-            client_id: CLIENT_ID,
+            client_id: clientId,
             device_code: deviceCode,
         },
         headers: { "Accept": "application/json" },
@@ -176,8 +179,8 @@ function pollForTokens(request, deviceCode) {
  * Asserts the device code has not been bound to anyone. A poll that arrives inside the provider's poll
  * interval answers "slow_down" instead of "authorization_pending"; both mean the same thing here - no tokens.
  */
-async function expectStillPending(request, deviceCode, because) {
-    const response = await pollForTokens(request, deviceCode);
+async function expectStillPending(request, deviceCode, because, clientId = CLIENT_ID) {
+    const response = await pollForTokens(request, deviceCode, clientId);
     expect(response.status(), because).toBe(400);
     const body = await response.json();
     expect(["authorization_pending", "slow_down"], because).toContain(body.error);
@@ -189,17 +192,11 @@ test.beforeAll(async ({ request }) => {
         test.skip("Skipping: could not authenticate as the OpenAM administrator");
     }
     await ensureClientsCanSkipConsent(adminToken, request);
-    await ensureDeviceClientExists(adminToken, request);
+    await ensureDeviceClientExists(adminToken, request, CLIENT_ID, true);
+    await ensureDeviceClientExists(adminToken, request, CONSENT_CLIENT_ID, false);
 });
 
-test.describe("OAuth2 device verification endpoint with implied consent", () => {
-
-    // The XUI login form, whose submit button id varies between builds - matched by type, as the xui spec does.
-    const LOGIN = {
-        username: "#idToken1",
-        password: "#idToken2",
-        submit: "#loginButton, input[type=\"submit\"], button[type=\"submit\"]",
-    };
+test.describe("OAuth2 device verification endpoint", () => {
 
     /** Types a user code into the rendered form, submits it, and returns the response to the POST. */
     async function submitUserCodeForm(page, userCode) {
@@ -350,18 +347,12 @@ test.describe("OAuth2 device verification endpoint with implied consent", () => 
         expect(await tokens.json()).toHaveProperty("access_token");
     });
 
-    /**
-     * The normal way in is a visitor who is not logged in yet: they type their code, the submission is sent
-     * to login, and the browser comes back here. The goto used to carry the user code so that the return
-     * could authorize it as a GET - the shape this advisory turns on. The GET no longer authorizes anything,
-     * so a code left in that goto would only sit in the query string of the form served after login and
-     * disagree with whatever the user types next, which gets the submission refused with no way back.
-     */
-    test("The login a submission without a session triggers does not carry the user code", async ({ page, request }) => {
-        const { user_code, device_code } = await startDeviceAuthorization(request);
-
-        // No session cookie is seeded: this browser has never authenticated.
-        await page.goto(`${OPENAM_BASE}/oauth2/realms/${REALM}/device/user`);
+    test("Losing the session before submitting the form redirects to login without the code", async ({ page, request }) => {
+        const { user_code, device_code, verification_uri } = await startDeviceAuthorization(request);
+        await loginInTheBrowser(page, request);
+        await page.goto(verification_uri);
+        await expect(page.locator("#deviceUserCode")).toBeVisible();
+        await page.context().clearCookies({ name: "iPlanetDirectoryPro" });
         const submission = await submitUserCodeForm(page, user_code);
 
         expect([301, 302, 303, 307],
@@ -376,39 +367,27 @@ test.describe("OAuth2 device verification endpoint with implied consent", () => 
             "being sent to login must not authorize the device code");
     });
 
-    /**
-     * The whole of that journey, through the login form and back. It is the one path no other test here
-     * covers, because every other one starts from a browser that already holds a session.
-     */
-    test("A visitor who logs in on the way through completes the flow", async ({ page, request }) => {
-        const { user_code, device_code } = await startDeviceAuthorization(request);
+    for (const [consent, clientId] of [["implied", CLIENT_ID], ["explicit", CONSENT_CLIENT_ID]]) {
+        test(`A signed-out visitor enters the device code once with ${consent} consent`, async ({ page, request }) => {
+            const { user_code, device_code, verification_uri } = await startDeviceAuthorization(request, clientId);
 
-        await page.goto(`${OPENAM_BASE}/oauth2/realms/${REALM}/device/user`);
-        await submitUserCodeForm(page, user_code);
+            await page.goto(verification_uri);
+            await submitXuiLogin(page, USERNAME, PASSWORD);
+            await expect(page.locator("#deviceUserCode")).toHaveValue("", { timeout: 30_000 });
+            await expectStillPending(request, device_code, "login alone must leave the device pending", clientId);
+            await submitUserCodeForm(page, user_code);
 
-        // Log in where the submission was sent, then follow the goto back to the verification endpoint.
-        await expect(page.locator(LOGIN.username)).toBeVisible({ timeout: 20_000 });
-        await page.fill(LOGIN.username, USERNAME);
-        await page.fill(LOGIN.password, PASSWORD);
-        await page.locator(LOGIN.submit).first().click();
-        await page.waitForURL((url) => url.pathname.includes("/device/user"), { timeout: 30_000 });
-
-        // The code is asked for again rather than authorized on arrival, and the field is empty: the return
-        // is a GET, and a GET is the one request a foreign origin can make this browser send.
-        const userCodeInput = page.locator("#deviceUserCode");
-        await expect(userCodeInput).toBeVisible();
-        await expect(userCodeInput).toHaveValue("");
-        await expectStillPending(request, device_code,
-            "coming back from login must not authorize the device code on its own");
-
-        // Typing it in now completes the flow - no leftover code in the URL to disagree with.
-        await submitUserCodeForm(page, user_code);
-        await expect(page.locator("#deviceUserCode")).toHaveCount(0);
-
-        const tokens = await pollForTokens(request, device_code);
-        expect(tokens.ok(), `expected tokens after logging in and submitting: ${tokens.status()}`).toBeTruthy();
-        expect(await tokens.json()).toHaveProperty("access_token");
-    });
+            if (clientId === CONSENT_CLIENT_ID) {
+                const allow = page.locator('button[name="decision"][value="allow"]');
+                await expect(allow).toBeVisible({ timeout: 30_000 });
+                await allow.click();
+            }
+            await expect(page.getByRole("heading", { name: "Done!" })).toBeVisible({ timeout: 30_000 });
+            const tokens = await pollForTokens(request, device_code, clientId);
+            expect(tokens.ok(), `device token exchange failed: ${tokens.status()}`).toBeTruthy();
+            expect(await tokens.json()).toHaveProperty("access_token");
+        });
+    }
 
     /**
      * The dev guide's curl example repeats the user code in the query string and in the body. Refusing a

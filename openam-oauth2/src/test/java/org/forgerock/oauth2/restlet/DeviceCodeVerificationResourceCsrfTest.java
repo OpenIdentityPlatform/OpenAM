@@ -22,6 +22,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -29,6 +30,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import jakarta.servlet.http.HttpServletRequest;
+import java.net.URI;
 import java.util.Collections;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -45,6 +47,7 @@ import org.forgerock.oauth2.core.OAuth2RequestFactory;
 import org.forgerock.oauth2.core.ResourceOwner;
 import org.forgerock.oauth2.core.ResourceOwnerSessionValidator;
 import org.forgerock.oauth2.core.TokenStore;
+import org.forgerock.oauth2.core.exceptions.ResourceOwnerAuthenticationRequired;
 import org.forgerock.openam.oauth2.OAuth2Constants;
 import org.forgerock.openam.oauth2.OAuth2Utils;
 import org.forgerock.openam.rest.jakarta.servlet.internal.ServletCall;
@@ -498,6 +501,19 @@ public class DeviceCodeVerificationResourceCsrfTest {
         // The realm that names the Base URL Source is the one the request names, not the root - a
         // subrealm's redirect must not be built from the root realm's configured public address.
         verify(baseURLProviderFactory).get("/subrealm");
+    }
+
+    @Test
+    public void shouldRedirectToLoginBeforeRenderingTheCodeForm() throws Exception {
+        URI login = URI.create("https://login.example.com/");
+        doThrow(new ResourceOwnerAuthenticationRequired(login)).when(resourceOwnerSessionValidator)
+                .requireSessionForDeviceVerification(o2request);
+
+        assertThat(resource.userCodeForm()).isNull();
+        assertThat(response.getStatus().getCode()).isEqualTo(303);
+        assertThat(response.getLocationRef().toString()).isEqualTo(login.toString());
+        assertThat(response.getCacheDirectives()).contains(CacheDirective.noStore());
+        verify(csrfProtection, never()).createCsrfToken(o2request);
     }
 
     /** The address the redirect above leads to: no code in the query string, so the form is served. */
