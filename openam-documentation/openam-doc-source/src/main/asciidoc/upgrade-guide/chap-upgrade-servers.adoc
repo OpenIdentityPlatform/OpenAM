@@ -317,6 +317,10 @@ The endpoint otherwise behaves as before, with these changes:
 Custom code that refers to `org.forgerock.openidconnect.restlet.WebFinger`, `org.forgerock.openidconnect.restlet.OpenIDConnectDiscovery` or `org.forgerock.oauth2.restlet.OAuth2StatusService` must be changed, because these classes no longer exist.
 ====
 
+==== OAuth 2.0 Redirect URI Queries
+
+Register the complete callback URI, including any fixed query parameters. For example, a client using `+https://app.example.org/callback?client=test+` must register that exact URI and send it in both the authorization request and the code exchange. Earlier releases ignored the query during authorization and could reject the same URI during the exchange. If your client adds query parameters per request, move that context into the client session and associate it with the OAuth `state` value before upgrading.
+
 ==== Loopback Redirect URIs
 
 [IMPORTANT]

@@ -18,13 +18,14 @@ import { test, expect } from "@playwright/test";
 import { OPENAM_BASE, getAdminToken, getAuthToken, PASSWORD, USERNAME } from "../common/openam-commons.mjs";
 
 const REALM = "root";
-const CLIENT_ID = "test_client_app";
+const CLIENT_ID = "test_query_callback_app";
 // A client that does not imply consent, so the resource owner's decision must be posted explicitly. This is
 // the situation issue #1080 reports: a non-browser client cannot obtain a token to post with the decision.
 const CONSENT_CLIENT_ID = "test_consent_app";
 const CONSENT_STATE = "consent-state";
 const SCOPE="profile"
 const REDIRECT_URI="http://app.invalid/cb"
+const QUERY_REDIRECT_URI = `${REDIRECT_URI}?idp_id=1`;
 /**
  * Ensures the OAuth2 service exists in the OpenAM instance.
  * Creates it with default configuration if it doesn't exist.
@@ -84,7 +85,7 @@ async function ensureOAuth2ServiceExists(adminToken, request) {
  * Creates it with default configuration if it doesn't exist.
  */
 
-async function ensureOAuth2ClientExists(adminToken, request, clientId = CLIENT_ID, isConsentImplied = true) {
+async function ensureOAuth2ClientExists(adminToken, request, clientId, redirectUri, isConsentImplied = true) {
   const response = await request.get(
     `${OPENAM_BASE}/json/realms/${REALM}/realm-config/agents/OAuth2Client/${clientId}`,
     {
@@ -108,7 +109,7 @@ async function ensureOAuth2ClientExists(adminToken, request, clientId = CLIENT_I
         },
         data: {
           "com.forgerock.openam.oauth2provider.clientType": "Public",
-          "com.forgerock.openam.oauth2provider.redirectionURIs": [`[0]=${REDIRECT_URI}`],
+          "com.forgerock.openam.oauth2provider.redirectionURIs": [`[0]=${redirectUri}`],
           "com.forgerock.openam.oauth2provider.scopes": [`[0]=${SCOPE}`],
           "com.forgerock.openam.oauth2provider.defaultScopes": [`[0]=${SCOPE}`],
           "com.forgerock.openam.oauth2provider.grantTypes": ["[0]=authorization_code"],
@@ -143,8 +144,8 @@ test.beforeAll(async ({ request }) => {
 
   }
   await ensureOAuth2ServiceExists(adminToken, request);
-  await ensureOAuth2ClientExists(adminToken, request);
-  await ensureOAuth2ClientExists(adminToken, request, CONSENT_CLIENT_ID, false);
+  await ensureOAuth2ClientExists(adminToken, request, CLIENT_ID, QUERY_REDIRECT_URI);
+  await ensureOAuth2ClientExists(adminToken, request, CONSENT_CLIENT_ID, REDIRECT_URI, false);
 });
 
 let accessToken;
@@ -170,7 +171,7 @@ async function generateChallenge(verifier) {
 }
 
 test.describe("OAuth Service test", () => {
-  test("Should receive an auth code and exchange it to access token", async ({ request }) => {
+  test("Should exchange an auth code using a registered redirect URI with a query", async ({ request }) => {
 
       const demoToken = await getAuthToken(request, USERNAME, PASSWORD);
 
@@ -188,7 +189,7 @@ test.describe("OAuth Service test", () => {
           params: {
             response_type: "code",
             client_id: CLIENT_ID,
-            redirect_uri: REDIRECT_URI,
+            redirect_uri: QUERY_REDIRECT_URI,
             scope: SCOPE,
             state: state,
             code_challenge: challenge,
@@ -206,6 +207,7 @@ test.describe("OAuth Service test", () => {
 
       const locationURL = new URL(location);
 
+      expect(locationURL.searchParams.get("idp_id")).toBe("1");
       const code = locationURL.searchParams.get("code");
 
       expect(code).toBeTruthy()
@@ -216,7 +218,7 @@ test.describe("OAuth Service test", () => {
           grant_type: 'authorization_code',
           client_id: CLIENT_ID,
           code: code,
-          redirect_uri: REDIRECT_URI,
+          redirect_uri: QUERY_REDIRECT_URI,
           code_verifier: verifier,
           state: state
         },
