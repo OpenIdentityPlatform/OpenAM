@@ -27,6 +27,7 @@
    $Id: famFederationCommon.xml,v 1.4 2010/01/08 22:41:43 exu Exp $
                                                                                 
    Portions Copyrighted 2015-2016 ForgeRock AS.
+   Portions Copyright 2026 3A Systems, LLC.
 
 -->
 
@@ -40,7 +41,7 @@
         <Schema 
             serviceHierarchy="/DSAMEConfig/sunFAMFederationCommon"
             i18nFileName="famFederationCommon" 
-            revisionNumber="30"
+            revisionNumber="31"
             resourceName="federation/common"
             i18nKey="sunFAMFederationCommon">
 
@@ -170,6 +171,7 @@
                         <ChoiceValue i18nKey="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256">http://www.w3.org/2001/04/xmldsig-more#rsa-sha256</ChoiceValue>
                         <ChoiceValue i18nKey="http://www.w3.org/2001/04/xmldsig-more#rsa-sha384">http://www.w3.org/2001/04/xmldsig-more#rsa-sha384</ChoiceValue>
                         <ChoiceValue i18nKey="http://www.w3.org/2001/04/xmldsig-more#rsa-sha512">http://www.w3.org/2001/04/xmldsig-more#rsa-sha512</ChoiceValue>
+                        <ChoiceValue i18nKey="http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256">http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256</ChoiceValue>
                         <ChoiceValue i18nKey="http://www.w3.org/2001/04/xmldsig-more#hmac-md5">http://www.w3.org/2001/04/xmldsig-more#hmac-md5</ChoiceValue>
                         <ChoiceValue i18nKey="http://www.w3.org/2001/04/xmldsig-more#hmac-ripemd160">http://www.w3.org/2001/04/xmldsig-more#hmac-ripemd160</ChoiceValue>
                         <ChoiceValue i18nKey="http://www.w3.org/2001/04/xmldsig-more#hmac-sha256">http://www.w3.org/2001/04/xmldsig-more#hmac-sha256</ChoiceValue>
