@@ -228,13 +228,23 @@ public class ResourceOwnerSessionValidator {
     /** After a device-initiated login, honor the authentication chain on the submitted code. */
     public void requireSessionForDeviceVerification(OAuth2Request request, String acrValues)
             throws ResourceOwnerAuthenticationRequired, AccessDeniedException, ServerException, NotFoundException {
+        requireSessionForDeviceVerification(request, acrValues, false);
+    }
+
+    /** A login requested for the submitted code must satisfy its ACR before the user can confirm it. */
+    public void requireSessionForDeviceVerification(OAuth2Request request, String acrValues, boolean acrLoginAttempted)
+            throws ResourceOwnerAuthenticationRequired, AccessDeniedException, ServerException, NotFoundException {
         SSOToken token = getResourceOwnerSession(request);
         try {
             if (token == null || !ssoTokenManager.isValidToken(token) || !isSessionInRealm(token, request)) {
                 throw authenticationRequired(request);
             }
-            if (!isEmpty(acrValues) && chooseBestAcrValue(request, acrValues.split("\\s+")) != null
-                    && !setCurrentAcr(token, request, acrValues)) {
+            ACRValue requested = isEmpty(acrValues) ? null : chooseBestAcrValue(request, acrValues.split("\\s+"));
+            if (requested != null && !setCurrentAcr(token, request, acrValues)) {
+                if (acrLoginAttempted) {
+                    throw new AccessDeniedException("Sign in with the required authentication method (" + requested.acr
+                            + ") and restart device verification. If the method is unavailable, contact your administrator.");
+                }
                 throw authenticationRequired(request);
             }
         } catch (SSOException | UnsupportedEncodingException | URISyntaxException e) {

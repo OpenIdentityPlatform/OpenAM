@@ -33,12 +33,15 @@ final class DeviceVerificationFlow implements Serializable {
 
     final String realm;
     final String userCode;
+    // Null for the initial realm login, even if its verification URI included an ACR hint.
+    final String loginAcrValues;
     private final String deviceCodeId;
     private final long expires;
 
     private DeviceVerificationFlow(String realm, DeviceCode code) {
         this.realm = realm;
         userCode = code == null ? null : code.getUserCode();
+        loginAcrValues = code == null ? null : code.getAcrValues();
         deviceCodeId = code == null ? null : code.getDeviceCode();
         expires = code == null ? Long.MAX_VALUE : code.getExpiryTime();
     }

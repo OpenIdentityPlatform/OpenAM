@@ -477,7 +477,7 @@ test.describe("OAuth2 device verification endpoint", () => {
             await expectDeviceAcr(request, code.device_code);
         });
 
-        test("A mapped chain resumes the submitted code after authentication", async ({ page, request }) => {
+        async function submitCodeFromBookmark(page, request) {
             const code = await startDeviceAuthorization(request, clientId, oauthUrl, { acr_values: "device", scope: "openid" });
             // The generic address used by a bookmark has no hint about the chain for this particular code.
             const bookmark = new URL(code.verification_uri);
@@ -485,7 +485,11 @@ test.describe("OAuth2 device verification endpoint", () => {
             await page.goto(bookmark.href);
             await submitXuiLogin(page, username, PASSWORD);
             const submission = await submitUserCodeForm(page, code.user_code);
-            const login = new URL(submission.headers().location);
+            return { code, login: new URL(submission.headers().location) };
+        }
+
+        test("A mapped chain resumes the submitted code after authentication", async ({ page, request }) => {
+            const { code, login } = await submitCodeFromBookmark(page, request);
             expect(login.searchParams.get("service")).toBe(chain);
             expect(login.searchParams.get("goto")).not.toContain(code.user_code);
             await expectStillPending(request, code.device_code, "the mapped login is pending", clientId, oauthUrl, OIDC_CLIENT_SECRET);
@@ -496,6 +500,42 @@ test.describe("OAuth2 device verification endpoint", () => {
             await expect(page.getByRole("heading", { name: "Done!" })).toBeVisible();
             await expectDeviceAcr(request, code.device_code);
         });
+
+        for (const [result, useMappedChain] of [["returns the default chain", false], ["honors the ACR", true]]) {
+            test(`A custom login that ${result}`, async ({ page, request }) => {
+                const provider = `${realmUrl}/realm-config/services/oauth-oidc`;
+                const headers = { iPlanetDirectoryPro: admin, "Accept-API-Version": "protocol=1.0,resource=1.0" };
+                const settings = await request.get(provider, { headers });
+                expect(settings.ok(), "read the realm's login configuration").toBeTruthy();
+                const original = await settings.json();
+                const template = `${OPENAM_BASE}/UI/Login?realm=/${realm}&goto=\${goto}`
+                    + (useMappedChain ? `<#if (acrValues!"") == "device">&service=${chain}</#if>` : "");
+                const config = {
+                    ...original,
+                    advancedOAuth2Config: { ...original.advancedOAuth2Config, customLoginUrlTemplate: template },
+                };
+                const updated = await request.put(provider, { headers, data: config });
+                expect(updated.ok(), `configure custom login: ${await updated.text()}`).toBeTruthy();
+                try {
+                    const { code, login } = await submitCodeFromBookmark(page, request);
+                    expect(login.searchParams.get("service")).toBe(useMappedChain ? chain : null);
+                    if (useMappedChain) {
+                        await submitXuiLogin(page, username, PASSWORD);
+                        await expect(page.locator("#deviceUserCode")).toHaveValue(code.user_code);
+                        await expectStillPending(request, code.device_code, "confirmation is required", clientId, oauthUrl, OIDC_CLIENT_SECRET);
+                        await page.locator('button[type="submit"]').click();
+                        await expectDeviceAcr(request, code.device_code);
+                    } else {
+                        await expect(page.getByRole("alert")).toContainText(/sign in.*required authentication method \(device\)/i);
+                        await expect(page.locator("#deviceUserCode")).toHaveCount(0);
+                        await expectStillPending(request, code.device_code, "the default chain cannot approve the device", clientId, oauthUrl, OIDC_CLIENT_SECRET);
+                    }
+                } finally {
+                    const restored = await request.put(provider, { headers, data: original });
+                    expect(restored.ok(), "restore the realm's login configuration").toBeTruthy();
+                }
+            });
+        }
     });
 
     /**

@@ -535,6 +535,7 @@ public class DeviceCodeVerificationResourceCsrfTest {
         doAnswer(call -> attributes.get(call.getArgument(0))).when(session).getAttribute(anyString());
         doAnswer(call -> attributes.put(call.getArgument(0), call.getArgument(1)))
                 .when(session).setAttribute(anyString(), any());
+        deviceCode.setAcrValues("device");
         String flowId = DeviceVerificationFlow.save(session, "/", deviceCode);
         givenARequestTo(ENDPOINT + "?realm=%2F&device_flow=" + flowId);
         when(o2request.<String>getParameter("realm")).thenReturn("/");
@@ -550,12 +551,11 @@ public class DeviceCodeVerificationResourceCsrfTest {
         assertDeviceCodeNotAuthorized();
 
         givenConsentIsImplied();
-        deviceCode.setAcrValues("device");
         when(o2request.getQueryParameter("device_flow")).thenReturn(flowId);
         doAnswer(call -> {
             restletRequest.getAttributes().put("acr", "device");
             return null;
-        }).when(resourceOwnerSessionValidator).requireSessionForDeviceVerification(o2request, "device");
+        }).when(resourceOwnerSessionValidator).requireSessionForDeviceVerification(o2request, "device", true);
         resource.verify(null);
         assertThat(deviceCode.isAuthorized()).isTrue();
         assertThat(deviceCode.getAcrValues()).isEqualTo("device");

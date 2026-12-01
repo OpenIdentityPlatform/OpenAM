@@ -187,7 +187,8 @@ public class DeviceCodeVerificationResource extends ConsentRequiredResource {
 
         try {
             if (flow != null && StringUtils.isNotEmpty(deviceCode.getAcrValues())) {
-                resourceOwnerSessionValidator.requireSessionForDeviceVerification(request, deviceCode.getAcrValues());
+                resourceOwnerSessionValidator.requireSessionForDeviceVerification(request, deviceCode.getAcrValues(),
+                        StringUtils.isNotEmpty(flow.loginAcrValues));
             }
             OAuth2ProviderSettings providerSettings = providerSettingsFactory.get(request);
             ClientRegistration clientRegistration =
@@ -449,7 +450,13 @@ public class DeviceCodeVerificationResource extends ConsentRequiredResource {
         }
         request.setLoginReturnUrl(() -> flow == null ? loginReturnUrl(request, null) : address.toString());
         try {
-            resourceOwnerSessionValidator.requireSessionForDeviceVerification(request);
+            if (flow != null && StringUtils.isNotEmpty(flow.loginAcrValues)) {
+                // A fresh login after session loss must also request the chain on the submitted code.
+                getRequest().getAttributes().put(OAuth2Constants.Params.ACR_VALUES, flow.loginAcrValues);
+                resourceOwnerSessionValidator.requireSessionForDeviceVerification(request, flow.loginAcrValues, true);
+            } else {
+                resourceOwnerSessionValidator.requireSessionForDeviceVerification(request);
+            }
         } catch (ResourceOwnerAuthenticationRequired e) {
             redirectSeeOther(e.getRedirectUri().toString());
             return null;
