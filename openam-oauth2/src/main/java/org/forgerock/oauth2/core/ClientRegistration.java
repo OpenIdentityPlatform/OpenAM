@@ -12,11 +12,13 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  * Copyright 2014-2016 ForgeRock AS.
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 
 package org.forgerock.oauth2.core;
 
 import java.net.URI;
+import java.util.Collection;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -37,6 +39,15 @@ public interface ClientRegistration {
      * @return The redirect uris.
      */
     Set<URI> getRedirectUris();
+
+    /**
+     * Returns one URI per distinct registered spelling for redirect validation and resolution.
+     * Implementations that store the original strings should preserve differences that
+     * {@link URI#equals(Object)} ignores, such as host case and percent-escape hex case.
+     */
+    default Collection<URI> getRedirectUrisForMatching() {
+        return getRedirectUris();
+    }
 
     /**
      * Gets the registered post logout redirect uris for the client.

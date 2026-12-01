@@ -13,13 +13,14 @@
  *
  * Copyright 2014-2016 ForgeRock AS.
  * Portions Copyrighted 2015 Nomura Research Institute, Ltd.
- * Portions Copyrighted 2026 3A Systems, LLC.
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 
 package org.forgerock.openam.oauth2;
 
 import static java.util.Collections.singleton;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.entry;
 import static org.forgerock.openam.oauth2.OAuth2Constants.OAuth2Client.*;
 import static org.forgerock.openam.utils.CollectionUtils.asList;
@@ -60,10 +61,16 @@ import org.forgerock.json.jose.jws.JwsAlgorithm;
 import org.forgerock.json.jose.jws.SigningManager;
 import org.forgerock.json.jose.jws.handlers.SigningHandler;
 import org.forgerock.json.jose.jwt.JwtClaimsSet;
+import org.forgerock.oauth2.core.ClientRegistrationStore;
 import org.forgerock.oauth2.core.OAuth2Jwt;
 import org.forgerock.oauth2.core.OAuth2ProviderSettings;
+import org.forgerock.oauth2.core.OAuth2Request;
 import org.forgerock.oauth2.core.PEMDecoder;
+import org.forgerock.oauth2.core.RedirectUriResolver;
+import org.forgerock.oauth2.core.RedirectUriValidator;
 import org.forgerock.oauth2.core.exceptions.ClientAuthenticationFailureFactory;
+import org.forgerock.oauth2.core.exceptions.InvalidRequestException;
+import org.forgerock.oauth2.core.exceptions.RedirectUriMismatchException;
 import org.forgerock.util.encode.Base64url;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
@@ -116,6 +123,44 @@ public class OpenAMClientRegistrationTest {
 
         assertThat(clientRegistration.getRedirectUris())
                 .isEqualTo(new HashSet<>(Collections.singletonList(URI.create(REDIRECT_URI))));
+    }
+
+    @DataProvider
+    public Object[][] distinctRedirectUriSpellings() {
+        return new Object[][] {
+            {"https://APP.example.org/cb", "https://app.example.org/cb"},
+            {"https://app.example.org/cb?q=%2F", "https://app.example.org/cb?q=%2f"}
+        };
+    }
+
+    @Test(dataProvider = "distinctRedirectUriSpellings")
+    public void acceptsEachExplicitlyRegisteredSpelling(String first, String second) throws Exception {
+        setUpAgentWithAttribute(OAuth2Constants.OAuth2Client.REDIRECT_URI, "[0]=" + first, "[1]=" + second);
+        RedirectUriValidator validator = new RedirectUriValidator();
+
+        validator.validate(clientRegistration, first);
+        validator.validate(clientRegistration, second);
+    }
+
+    @Test(dataProvider = "distinctRedirectUriSpellings", expectedExceptions = RedirectUriMismatchException.class)
+    public void rejectsAnUnregisteredSpelling(String registered, String alternate) throws Exception {
+        setUpAgentWithAttribute(OAuth2Constants.OAuth2Client.REDIRECT_URI, "[0]=" + registered);
+        new RedirectUriValidator().validate(clientRegistration, alternate);
+    }
+
+    @Test
+    public void requiresExplicitRedirectUriForTwoRegisteredSpellings() throws Exception {
+        setUpAgentWithAttribute(OAuth2Constants.OAuth2Client.REDIRECT_URI,
+                "[0]=https://APP.example.org/cb", "[1]=https://app.example.org/cb");
+        OAuth2Request request = mock(OAuth2Request.class);
+        given(request.getParameter(OAuth2Constants.Params.CLIENT_ID)).willReturn("client");
+        ClientRegistrationStore store = mock(ClientRegistrationStore.class);
+        given(store.get("client", request)).willReturn(clientRegistration);
+
+        assertThatThrownBy(() -> new RedirectUriValidator().validate(clientRegistration, null))
+                .isInstanceOf(InvalidRequestException.class);
+        assertThatThrownBy(() -> new RedirectUriResolver(store).resolve(request))
+                .isInstanceOf(InvalidRequestException.class);
     }
 
     @Test(expectedExceptions = OAuthProblemException.class)

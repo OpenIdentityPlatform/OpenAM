@@ -13,7 +13,7 @@
  *
  * Copyright 2014-2016 ForgeRock AS.
  * Portions Copyrighted 2015 Nomura Research Institute, Ltd.
- * Portions copyright 2026 3A Systems LLC.
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 
 package org.forgerock.openam.oauth2;
@@ -146,7 +146,12 @@ public class OpenAMClientRegistration implements OpenIdConnectClientRegistration
      */
     @Override
     public Set<URI> getRedirectUris() {
-        return Utils.getAttributeValuesAsUris(amIdentity, OAuth2Constants.OAuth2Client.REDIRECT_URI, logger);
+        return new HashSet<>(getRedirectUrisForMatching());
+    }
+
+    @Override
+    public Collection<URI> getRedirectUrisForMatching() {
+        return Utils.getAttributeValuesAsUriList(amIdentity, OAuth2Constants.OAuth2Client.REDIRECT_URI, logger);
     }
 
     /**

@@ -21,6 +21,7 @@ import static org.forgerock.oauth2.core.Utils.*;
 
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.util.Collection;
 import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -50,8 +51,8 @@ public class RedirectUriValidator {
 
         if (isEmpty(redirectUri)) {
             // A loopback port pattern is not a usable destination, so it cannot stand in for redirect_uri.
-            if (clientRegistration.getRedirectUris().size() == 1
-                    && loopbackPatternHost(clientRegistration.getRedirectUris().iterator().next()) == null) {
+            Collection<URI> registered = clientRegistration.getRedirectUrisForMatching();
+            if (registered.size() == 1 && loopbackPatternHost(registered.iterator().next()) == null) {
                 return;
             }
 
@@ -67,7 +68,7 @@ public class RedirectUriValidator {
         if (!request.isAbsolute() || request.getRawFragment() != null) {
             throw new RedirectUriMismatchException();
         }
-        for (URI uri : clientRegistration.getRedirectUris()) {
+        for (URI uri : clientRegistration.getRedirectUrisForMatching()) {
             if (uri.toString().equals(redirectUri) || isLoopbackMatch(uri, request)) {
                 return;
             }

@@ -22,7 +22,7 @@ import static org.mockito.Mockito.mock;
 
 import java.net.URI;
 import java.util.Arrays;
-import java.util.HashSet;
+import java.util.Collections;
 
 import org.forgerock.oauth2.core.exceptions.InvalidRequestException;
 import org.forgerock.oauth2.core.exceptions.RedirectUriMismatchException;
@@ -40,8 +40,8 @@ public class RedirectUriValidatorTest {
 	private static void validate(String registered, String requested)
 			throws InvalidRequestException, RedirectUriMismatchException {
 		ClientRegistration registration = mock(ClientRegistration.class);
-		given(registration.getRedirectUris()).willReturn(new HashSet<>(Arrays.asList(
-				URI.create("https://app.example.com/callback"), URI.create(registered))));
+		given(registration.getRedirectUrisForMatching()).willReturn(Arrays.asList(
+				URI.create("https://app.example.com/callback"), URI.create(registered)));
 		new RedirectUriValidator().validate(registration, requested);
 	}
 
@@ -150,7 +150,7 @@ public class RedirectUriValidatorTest {
 	public void shouldRequireRedirectUriWhenTheSoleRegistrationIsAPortPattern(String registered)
 			throws InvalidRequestException, RedirectUriMismatchException {
 		ClientRegistration registration = mock(ClientRegistration.class);
-		given(registration.getRedirectUris()).willReturn(new HashSet<>(Arrays.asList(URI.create(registered))));
+		given(registration.getRedirectUrisForMatching()).willReturn(Collections.singletonList(URI.create(registered)));
 		new RedirectUriValidator().validate(registration, null);
 	}
 
@@ -158,8 +158,8 @@ public class RedirectUriValidatorTest {
 	public void shouldAllowAnOmittedRedirectUriWhenTheSoleRegistrationIsPortless()
 			throws InvalidRequestException, RedirectUriMismatchException {
 		ClientRegistration registration = mock(ClientRegistration.class);
-		given(registration.getRedirectUris())
-				.willReturn(new HashSet<>(Arrays.asList(URI.create("http://localhost/callback"))));
+		given(registration.getRedirectUrisForMatching())
+				.willReturn(Collections.singletonList(URI.create("http://localhost/callback")));
 		new RedirectUriValidator().validate(registration, null);
 	}
 }
