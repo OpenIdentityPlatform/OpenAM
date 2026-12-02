@@ -15,13 +15,15 @@
  */
 package com.sun.identity.sm;
 
+import java.util.ArrayList;
+import java.util.List;
 import javax.xml.crypto.dsig.SignatureMethod;
 
 import com.sun.identity.shared.xml.XMLUtils;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
 
-/** Adds the ECDSA signing choice to an existing federation schema while retaining the configured algorithm. */
+/** Adds missing ECDSA signing choices to the federation schema while retaining the configured algorithm. */
 public class FederationCommonUpgradeHelper extends AbstractUpgradeHelper {
 
     public FederationCommonUpgradeHelper() {
@@ -30,8 +32,10 @@ public class FederationCommonUpgradeHelper extends AbstractUpgradeHelper {
 
     @Override
     public AttributeSchemaImpl upgradeAttribute(AttributeSchemaImpl oldAttr, AttributeSchemaImpl newAttr) {
-        String algorithm = SignatureMethod.ECDSA_SHA256;
-        if (oldAttr.getChoiceValuesSet().contains(algorithm)) {
+        List<String> missing = new ArrayList<>(List.of(SignatureMethod.ECDSA_SHA256, SignatureMethod.ECDSA_SHA384,
+                SignatureMethod.ECDSA_SHA512));
+        missing.removeAll(oldAttr.getChoiceValuesSet());
+        if (missing.isEmpty()) {
             return null;
         }
         Node schema = oldAttr.getAttributeSchemaNode().cloneNode(true);
@@ -39,10 +43,12 @@ public class FederationCommonUpgradeHelper extends AbstractUpgradeHelper {
         if (choices == null) {
             return null;
         }
-        Element choice = schema.getOwnerDocument().createElement(SMSUtils.ATTRIBUTE_CHOICE_VALUE_ELEMENT);
-        choice.setAttribute(SMSUtils.I18N_KEY, newAttr.getChoiceValueI18NKey(algorithm));
-        choice.setTextContent(algorithm);
-        choices.appendChild(choice);
+        for (String algorithm : missing) {
+            Element choice = schema.getOwnerDocument().createElement(SMSUtils.ATTRIBUTE_CHOICE_VALUE_ELEMENT);
+            choice.setAttribute(SMSUtils.I18N_KEY, newAttr.getChoiceValueI18NKey(algorithm));
+            choice.setTextContent(algorithm);
+            choices.appendChild(choice);
+        }
         return new AttributeSchemaImpl(schema);
     }
 }

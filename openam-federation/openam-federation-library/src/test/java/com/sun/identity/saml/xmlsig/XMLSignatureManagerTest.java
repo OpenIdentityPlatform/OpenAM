@@ -71,11 +71,17 @@ public class XMLSignatureManagerTest {
 
     @DataProvider
     public Object[][] ecSignatureMethods() {
-        return new Object[][]{{null}, {"  "}, {XMLSignature.ALGO_ID_SIGNATURE_ECDSA_SHA256}};
+        return new Object[][]{
+                {null, XMLSignature.ALGO_ID_SIGNATURE_ECDSA_SHA256},
+                {"  ", XMLSignature.ALGO_ID_SIGNATURE_ECDSA_SHA256},
+                {XMLSignature.ALGO_ID_SIGNATURE_ECDSA_SHA256, XMLSignature.ALGO_ID_SIGNATURE_ECDSA_SHA256},
+                {XMLSignature.ALGO_ID_SIGNATURE_ECDSA_SHA384, XMLSignature.ALGO_ID_SIGNATURE_ECDSA_SHA384},
+                {XMLSignature.ALGO_ID_SIGNATURE_ECDSA_SHA512, XMLSignature.ALGO_ID_SIGNATURE_ECDSA_SHA512}
+        };
     }
 
     @Test(dataProvider = "ecSignatureMethods")
-    public void signsWithEcKey(String algorithm) throws Exception {
+    public void signsWithEcKey(String algorithm, String expectedMethod) throws Exception {
         KeyPairGenerator generator = KeyPairGenerator.getInstance("EC");
         generator.initialize(new ECGenParameterSpec("secp256r1"));
         KeyPair keys = generator.generateKeyPair();
@@ -87,8 +93,7 @@ public class XMLSignatureManagerTest {
         Document doc = XMLUtils.toDOMDocument("<Assertion ID='sample'/>", null);
         Element signed = provider.signXML(doc, "ec", algorithm, "ID", "sample", false, null);
         XMLSignature signature = new XMLSignature(signed, "");
-        Assert.assertEquals(signature.getSignedInfo().getSignatureMethodURI(),
-                XMLSignature.ALGO_ID_SIGNATURE_ECDSA_SHA256);
+        Assert.assertEquals(signature.getSignedInfo().getSignatureMethodURI(), expectedMethod);
         Assert.assertTrue(signature.checkSignatureValue(keys.getPublic()));
     }
 

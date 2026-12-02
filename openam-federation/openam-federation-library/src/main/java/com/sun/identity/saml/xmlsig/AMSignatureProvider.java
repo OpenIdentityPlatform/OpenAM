@@ -1848,9 +1848,11 @@ public class AMSignatureProvider implements SignatureProvider {
                              ALGO_ID_SIGNATURE_NOT_RECOMMENDED_RSA_MD5) ||
             algorithm.equals(SAMLConstants.ALGO_ID_SIGNATURE_RSA_RIPEMD160) ||
             algorithm.equals(SAMLConstants.ALGO_ID_SIGNATURE_RSA_SHA256) ||
-            algorithm.equals(XMLSignature.ALGO_ID_SIGNATURE_ECDSA_SHA256) ||
             algorithm.equals(SAMLConstants.ALGO_ID_SIGNATURE_RSA_SHA384) ||
             algorithm.equals(SAMLConstants.ALGO_ID_SIGNATURE_RSA_SHA512) ||
+            algorithm.equals(XMLSignature.ALGO_ID_SIGNATURE_ECDSA_SHA256) ||
+            algorithm.equals(XMLSignature.ALGO_ID_SIGNATURE_ECDSA_SHA384) ||
+            algorithm.equals(XMLSignature.ALGO_ID_SIGNATURE_ECDSA_SHA512) ||
             algorithm.equals(SAMLConstants.ALGO_ID_MAC_HMAC_NOT_RECOMMENDED_MD5) ||
             algorithm.equals(SAMLConstants.ALGO_ID_MAC_HMAC_RIPEMD160) ||
             algorithm.equals(SAMLConstants.ALGO_ID_MAC_HMAC_SHA256) ||

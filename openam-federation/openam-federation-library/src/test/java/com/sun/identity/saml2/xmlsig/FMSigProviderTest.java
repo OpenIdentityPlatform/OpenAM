@@ -29,6 +29,7 @@ import org.apache.xml.security.signature.XMLSignature;
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 import org.w3c.dom.Element;
 
@@ -73,10 +74,17 @@ public class FMSigProviderTest {
         assertTrue(signature.checkSignatureValue(cert));
     }
 
-    @Test
-    public void usesTheConfiguredMethodWithAnEcKey() throws Exception {
-        FMSigProvider provider = new FMSigProvider(XMLSignature.ALGO_ID_SIGNATURE_ECDSA_SHA384);
-        assertSignature(provider, ecKeys(), XMLSignature.ALGO_ID_SIGNATURE_ECDSA_SHA384);
+    @DataProvider
+    public Object[][] optionalEcSignatureMethods() {
+        return new Object[][]{
+                {XMLSignature.ALGO_ID_SIGNATURE_ECDSA_SHA384},
+                {XMLSignature.ALGO_ID_SIGNATURE_ECDSA_SHA512}
+        };
+    }
+
+    @Test(dataProvider = "optionalEcSignatureMethods")
+    public void usesTheConfiguredMethodWithAnEcKey(String algorithm) throws Exception {
+        assertSignature(new FMSigProvider(algorithm), ecKeys(), algorithm);
     }
 
     @Test
