@@ -18,6 +18,7 @@
 
 package org.forgerock.oauth2.core;
 
+import static com.sun.identity.authentication.service.AuthUtils.FORCE_AUTH;
 import static com.sun.identity.shared.DateUtils.stringToDate;
 import static org.forgerock.oauth2.core.Utils.isEmpty;
 import static org.forgerock.oauth2.core.Utils.splitResponseType;
@@ -88,6 +89,7 @@ import org.forgerock.util.annotations.VisibleForTesting;
 import org.owasp.esapi.errors.EncodingException;
 import org.restlet.Request;
 import org.restlet.data.Form;
+import org.restlet.data.Method;
 import org.restlet.data.Parameter;
 import org.restlet.data.Reference;
 import org.forgerock.openam.rest.jakarta.servlet.ServletUtils;
@@ -242,6 +244,10 @@ public class ResourceOwnerSessionValidator {
             ACRValue requested = isEmpty(acrValues) ? null : chooseBestAcrValue(request, acrValues.split("\\s+"));
             if (requested != null && !setCurrentAcr(token, request, acrValues)) {
                 if (acrLoginAttempted) {
+                    // The SSO session can change in another tab after the return GET displayed the confirmation.
+                    if (Method.POST.equals(request.getRequest().getMethod())) {
+                        throw authenticationRequired(request, true);
+                    }
                     throw new AccessDeniedException("Sign in with the required authentication method (" + requested.acr
                             + ") and restart device verification. If the method is unavailable, contact your administrator.");
                 }
@@ -391,6 +397,12 @@ public class ResourceOwnerSessionValidator {
     private ResourceOwnerAuthenticationRequired authenticationRequired(OAuth2Request request)
             throws AccessDeniedException, URISyntaxException, ServerException, NotFoundException,
             UnsupportedEncodingException {
+        return authenticationRequired(request, false);
+    }
+
+    private ResourceOwnerAuthenticationRequired authenticationRequired(OAuth2Request request, boolean forceAuth)
+            throws AccessDeniedException, URISyntaxException, ServerException, NotFoundException,
+            UnsupportedEncodingException {
         OAuth2ProviderSettings providerSettings = providerSettingsFactory.get(request);
         Template loginUrlTemplate = providerSettings.getCustomLoginUrlTemplate();
 
@@ -414,9 +426,10 @@ public class ResourceOwnerSessionValidator {
         URI loginUrl;
         if (loginUrlTemplate != null) {
             loginUrl = buildCustomLoginUrl(loginUrlTemplate, gotoUrl, acrValues, realm, moduleName, serviceName,
-                    locale);
+                    locale, forceAuth);
         } else {
-            loginUrl = buildDefaultLoginUrl(request, gotoUrl, acrValues, realm, moduleName, serviceName, locale);
+            loginUrl = buildDefaultLoginUrl(request, gotoUrl, acrValues, realm, moduleName, serviceName, locale,
+                    forceAuth);
         }
         return new ResourceOwnerAuthenticationRequired(loginUrl);
     }
@@ -432,8 +445,8 @@ public class ResourceOwnerSessionValidator {
     }
 
     private URI buildDefaultLoginUrl(OAuth2Request request, String gotoUrl, String acrValues, String realm,
-            String moduleName, String serviceName, String locale) throws URISyntaxException, ServerException,
-            NotFoundException {
+            String moduleName, String serviceName, String locale, boolean forceAuth)
+            throws URISyntaxException, ServerException, NotFoundException {
 
         final Request req = request.getRequest();
         final String authURL = getAuthURL(getHttpServletRequest(req));
@@ -459,15 +472,20 @@ public class ResourceOwnerSessionValidator {
             loginRef.addQueryParameter(SERVICE, serviceName);
         }
 
+        if (forceAuth) {
+            loginRef.addQueryParameter(FORCE_AUTH, "true");
+        }
         loginRef.addQueryParameter(GOTO, gotoUrl);
 
         return loginRef.toUri();
     }
 
     private URI buildCustomLoginUrl(Template loginUrlTemplate, String gotoUrl, String acrValues, String realm,
-            String moduleName, String serviceName, String locale) throws ServerException, UnsupportedEncodingException {
+            String moduleName, String serviceName, String locale, boolean forceAuth)
+            throws ServerException, UnsupportedEncodingException {
 
-        Map<String, String> templateData = new HashMap<>();
+        Map<String, Object> templateData = new HashMap<>();
+        templateData.put("forceAuth", forceAuth);
         templateData.put("goto", URLEncoder.encode(gotoUrl, StandardCharsets.UTF_8.toString()));
         templateData.put("acrValues",
                 acrValues != null ? URLEncoder.encode(acrValues, StandardCharsets.UTF_8.toString()) : null);

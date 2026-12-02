@@ -46,6 +46,7 @@ import org.forgerock.openam.oauth2.ClientCredentialsReader;
 import org.forgerock.openam.oauth2.OpenAMAuthenticationMethod;
 import org.forgerock.openidconnect.ClientDAO;
 import org.restlet.Request;
+import org.restlet.data.Method;
 import org.restlet.data.Reference;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
@@ -312,10 +313,28 @@ public class ResourceOwnerSessionValidatorTest {
         ResourceOwnerAuthenticationRequired login = expectThrows(ResourceOwnerAuthenticationRequired.class,
                 () -> resourceOwnerSessionValidator.requireSessionForDeviceVerification(mockOAuth2Request, "device"));
         assertTrue(login.getRedirectUri().getQuery().contains("service=DeviceChain"));
+        assertThat(login.getRedirectUri().getQuery()).doesNotContain("ForceAuth");
 
         given(ACTIVE_SESSION_TOKEN.getProperty(ISAuthConstants.SERVICE)).willReturn("DeviceChain");
         resourceOwnerSessionValidator.requireSessionForDeviceVerification(mockOAuth2Request, "device");
         assertEquals(restletRequest.getAttributes().get("acr"), "device");
+    }
+
+    @Test
+    public void customLoginReceivesForceAuthWhenTheConfirmationSessionNoLongerMatches() throws Exception {
+        mockRequestRef();
+        restletRequest.setMethod(Method.POST);
+        mockSSOToken(ACTIVE_SESSION_TOKEN);
+        mockSSOTokenValid(ACTIVE_SESSION_TOKEN);
+        mockRequestAcrValues("device");
+        mockAcrValuesMap(Collections.singletonMap("device",
+                new OpenAMAuthenticationMethod("DeviceChain", AuthContext.IndexType.SERVICE)));
+        given(ACTIVE_SESSION_TOKEN.getProperty(ISAuthConstants.SERVICE)).willReturn("DefaultChain");
+        mockCustomLoginUrlTemplate("https://login.example.org/?acr=${acrValues}<#if forceAuth>&ForceAuth=true</#if>");
+
+        ResourceOwnerAuthenticationRequired login = expectThrows(ResourceOwnerAuthenticationRequired.class,
+                () -> resourceOwnerSessionValidator.requireSessionForDeviceVerification(mockOAuth2Request, "device", true));
+        assertEquals(login.getRedirectUri().getQuery(), "acr=device&ForceAuth=true");
     }
 
     @Test
@@ -468,9 +487,7 @@ public class ResourceOwnerSessionValidatorTest {
     }
 
     private void mockAcrValuesMap(Map<String, AuthenticationMethod> mapping) throws Exception {
-        final OAuth2ProviderSettings mockSettings = mock(RealmOAuth2ProviderSettings.class);
-        given(mockProviderSettingsFactory.get(mockOAuth2Request)).willReturn(mockSettings);
-        given(mockSettings.getAcrMapping()).willReturn(mapping);
+        given(providerSettings.getAcrMapping()).willReturn(mapping);
     }
 
     private void mockCustomLoginUrlTemplate(String customLoginUrlTemplate) throws ServerException, IOException {

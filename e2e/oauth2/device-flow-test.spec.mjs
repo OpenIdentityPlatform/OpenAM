@@ -501,6 +501,35 @@ test.describe("OAuth2 device verification endpoint", () => {
             await expectDeviceAcr(request, code.device_code);
         });
 
+        test("A replacement session can confirm the saved code after forced mapped login", async ({ page, context, request }) => {
+            const { code } = await submitCodeFromBookmark(page, request);
+            await submitXuiLogin(page, username, PASSWORD);
+            await expect(page.locator("#deviceUserCode")).toHaveValue(code.user_code);
+
+            const otherTab = await context.newPage();
+            await otherTab.goto(`${OPENAM_BASE}/XUI/#logout/`);
+            await otherTab.waitForURL(url => /^#(loggedOut|login)/.test(url.hash));
+            const landing = `${OPENAM_BASE}/isAlive.jsp`;
+            await otherTab.goto(`${OPENAM_BASE}/UI/Login?realm=/${realm}&goto=${encodeURIComponent(landing)}`);
+            await submitXuiLogin(otherTab, username, PASSWORD);
+            await otherTab.waitForURL(landing);
+
+            const [confirmation] = await Promise.all([
+                page.waitForResponse(r => r.request().method() === "POST" && r.url().includes("/device/user")),
+                page.locator('button[type="submit"]').click(),
+            ]);
+            expect(confirmation.status()).toBe(303);
+            const login = new URL(confirmation.headers().location);
+            expect(login.searchParams.get("ForceAuth")).toBe("true");
+            expect(login.searchParams.get("service")).toBe(chain);
+            await submitXuiLogin(page, username, PASSWORD);
+            await expect(page.locator("#deviceUserCode")).toHaveValue(code.user_code);
+            await expectStillPending(request, code.device_code, "the replacement session must confirm", clientId, oauthUrl, OIDC_CLIENT_SECRET);
+            await page.locator('button[type="submit"]').click();
+            await expect(page.getByRole("heading", { name: "Done!" })).toBeVisible();
+            await expectDeviceAcr(request, code.device_code);
+        });
+
         for (const [result, useMappedChain] of [["returns the default chain", false], ["honors the ACR", true]]) {
             test(`A custom login that ${result}`, async ({ page, request }) => {
                 const provider = `${realmUrl}/realm-config/services/oauth-oidc`;
