@@ -23,15 +23,23 @@ import com.sun.identity.saml2.common.SAML2Utils;
 import com.sun.identity.security.EncodeAction;
 import com.sun.identity.shared.encode.URLEncDec;
 import com.sun.identity.shared.xml.XMLUtils;
+import org.apache.xml.security.signature.XMLSignature;
 import org.forgerock.openam.utils.AMKeyProvider;
 import org.testng.Assert;
 import org.testng.annotations.BeforeClass;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.NodeList;
 
 import java.security.AccessController;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.spec.ECGenParameterSpec;
+
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 public class XMLSignatureManagerTest {
 
@@ -59,6 +67,34 @@ public class XMLSignatureManagerTest {
                 new AMKeyProvider(true, KEY_STORE_FILE, KEY_STORE_PASS, KEY_STORE_TYPE, DEFAULT_PRIVATE_KEY_PASS);
         SignatureProvider signatureProvider = new AMSignatureProvider();
         xmlSignatureManager = XMLSignatureManager.getInstance(keyProvider, signatureProvider);
+    }
+
+    @DataProvider
+    public Object[][] ecSignatureMethods() {
+        return new Object[][]{
+                {null, XMLSignature.ALGO_ID_SIGNATURE_ECDSA_SHA256},
+                {"  ", XMLSignature.ALGO_ID_SIGNATURE_ECDSA_SHA256},
+                {XMLSignature.ALGO_ID_SIGNATURE_ECDSA_SHA256, XMLSignature.ALGO_ID_SIGNATURE_ECDSA_SHA256},
+                {XMLSignature.ALGO_ID_SIGNATURE_ECDSA_SHA384, XMLSignature.ALGO_ID_SIGNATURE_ECDSA_SHA384},
+                {XMLSignature.ALGO_ID_SIGNATURE_ECDSA_SHA512, XMLSignature.ALGO_ID_SIGNATURE_ECDSA_SHA512}
+        };
+    }
+
+    @Test(dataProvider = "ecSignatureMethods")
+    public void signsWithEcKey(String algorithm, String expectedMethod) throws Exception {
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("EC");
+        generator.initialize(new ECGenParameterSpec("secp256r1"));
+        KeyPair keys = generator.generateKeyPair();
+        KeyProvider keyProvider = mock(KeyProvider.class);
+        when(keyProvider.getPrivateKey("ec")).thenReturn(keys.getPrivate());
+        AMSignatureProvider provider = new AMSignatureProvider();
+        provider.initialize(keyProvider);
+
+        Document doc = XMLUtils.toDOMDocument("<Assertion ID='sample'/>", null);
+        Element signed = provider.signXML(doc, "ec", algorithm, "ID", "sample", false, null);
+        XMLSignature signature = new XMLSignature(signed, "");
+        Assert.assertEquals(signature.getSignedInfo().getSignatureMethodURI(), expectedMethod);
+        Assert.assertTrue(signature.checkSignatureValue(keys.getPublic()));
     }
 
     @Test
