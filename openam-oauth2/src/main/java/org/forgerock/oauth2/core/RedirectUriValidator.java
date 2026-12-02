@@ -12,6 +12,7 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  * Copyright 2014-2015 ForgeRock AS.
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 
 package org.forgerock.oauth2.core;
@@ -20,11 +21,11 @@ import static org.forgerock.oauth2.core.Utils.*;
 
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.util.Collection;
 import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import org.forgerock.http.MutableUri;
 import org.forgerock.oauth2.core.exceptions.InvalidRequestException;
 import org.forgerock.oauth2.core.exceptions.RedirectUriMismatchException;
 
@@ -50,37 +51,25 @@ public class RedirectUriValidator {
 
         if (isEmpty(redirectUri)) {
             // A loopback port pattern is not a usable destination, so it cannot stand in for redirect_uri.
-            if (clientRegistration.getRedirectUris().size() == 1
-                    && loopbackPatternHost(clientRegistration.getRedirectUris().iterator().next()) == null) {
+            Collection<URI> registered = clientRegistration.getRedirectUrisForMatching();
+            if (registered.size() == 1 && loopbackPatternHost(registered.iterator().next()) == null) {
                 return;
             }
 
             throw new InvalidRequestException("Missing parameter: redirect_uri");
         }
 
-        MutableUri mutableRequest = null;
+        final URI request;
         try {
-	        mutableRequest = MutableUri.uri(redirectUri);
-	        if(mutableRequest.getRawQuery() != null) {
-	        	mutableRequest.setQuery(null);
-	        }
-	        if(mutableRequest.getRawFragment() != null) {
-	        	mutableRequest.setRawFragment(null);
-	        }
-        }catch(URISyntaxException e) {
-        	 throw new InvalidRequestException("Invalid parameter: redirect_uri");
+            request = new URI(redirectUri);
+        } catch (URISyntaxException e) {
+            throw new InvalidRequestException("Invalid parameter: redirect_uri");
         }
-        final URI request = mutableRequest.asURI();
-
-        if (request.getFragment() != null) {
+        if (!request.isAbsolute() || request.getRawFragment() != null) {
             throw new RedirectUriMismatchException();
         }
-        if (!request.isAbsolute()) {
-            throw new RedirectUriMismatchException();
-        }
-        for (URI uri : clientRegistration.getRedirectUris()) {
-            if (uri.equals(request) || isLoopbackMatch(uri, request)) {
-                //GOOD CASE
+        for (URI uri : clientRegistration.getRedirectUrisForMatching()) {
+            if (uri.toString().equals(redirectUri) || isLoopbackMatch(uri, request)) {
                 return;
             }
         }
@@ -89,9 +78,8 @@ public class RedirectUriValidator {
 
     /**
      * Matches loopback redirect uris for native apps (RFC 8252 section 7.3), which receive the authorization
-     * response on an ephemeral port of the loopback interface. Scheme, host and path must match the
-     * registered uri; only the port is flexible. As for every redirect uri, the query of the request is not
-     * compared. A registered {@code http} redirect uri on {@code localhost},
+     * response on an ephemeral port of the loopback interface. The scheme, host, path and raw query must match the
+     * registered uri. Only the port is flexible. A registered {@code http} redirect uri on {@code localhost},
      * {@code 127.0.0.1} or {@code [::1]} accepts:
      * <ul>
      *     <li>any port when it has no port, e.g. {@code http://127.0.0.1/callback} (RFC 8252 section 7.3);</li>
@@ -111,6 +99,7 @@ public class RedirectUriValidator {
                 || request.getHost() == null || !isLoopbackHost(request.getHost())
                 || !"http".equalsIgnoreCase(registered.getScheme())
                 || !Objects.equals(pathOf(registered), pathOf(request))
+                || registered.getRawFragment() != null
                 || !Objects.equals(registered.getRawQuery(), request.getRawQuery())) {
             return false;
         }

@@ -12,12 +12,14 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  * Copyright 2016 ForgeRock AS.
- * Portions Copyrighted 2026 3A Systems, LLC.
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 package org.forgerock.openam.oauth2;
 
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 import org.forgerock.openam.utils.CollectionUtils;
@@ -46,13 +48,18 @@ final class Utils {
      * @return The attribute value as a {@code Set<URI>}.
      */
     static Set<URI> getAttributeValuesAsUris(AMIdentity identity, String attributeName, Debug logger) {
+        return new HashSet<>(getAttributeValuesAsUriList(identity, attributeName, logger));
+    }
+
+    /** Parses the distinct attribute strings without merging spellings that compare equal as URIs. */
+    static List<URI> getAttributeValuesAsUriList(AMIdentity identity, String attributeName, Debug logger) {
         try {
-            Set<URI> urisSet = new HashSet<>();
             Set<String> uris = stripAttributeNameFromValue(identity.getAttribute(attributeName));
+            List<URI> parsed = new ArrayList<>(uris.size());
             for (String uri : uris) {
-                urisSet.add(URI.create(uri));
+                parsed.add(URI.create(uri));
             }
-            return urisSet;
+            return parsed;
         } catch (Exception e) {
             throw createException(attributeName, e, logger);
         }
