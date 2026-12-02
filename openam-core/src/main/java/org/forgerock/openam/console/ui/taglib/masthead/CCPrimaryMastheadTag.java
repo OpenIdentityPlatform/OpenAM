@@ -21,7 +21,7 @@
  * your own identifying information:
  * "Portions Copyrighted [year] [name of copyright owner]"
  *
- * Portions Copyrighted 2024-2025 3A Systems LLC
+ * Portions Copyright 2024-2026 3A Systems, LLC.
  */  
 package org.forgerock.openam.console.ui.taglib.masthead;
 
@@ -46,7 +46,7 @@ public class CCPrimaryMastheadTag extends com.sun.web.ui.taglib.masthead.CCPrima
     @Override
     protected void appendGeneralLinks(NonSyncStringBuffer buffer) throws JspException {
     	//TODO migrate to CCHrefTag
-    	String switchToXUI = "<a href=\""+CONTEXT_ROOT.concat("/XUI/?relam=/")+"\" class=\"MstLnkLft\" title=\"Switch to XUI\"  target=\"_top\">Switch to XUI</a>";
+        String switchToXUI = "<a href=\""+CONTEXT_ROOT.concat("/XUI/?realm=/")+"\" class=\"MstLnkLft\" title=\"Switch to XUI\"  target=\"_top\">Switch to XUI</a>";
     	buffer.append(switchToXUI);
     	super.appendGeneralLinks(buffer);
     }
