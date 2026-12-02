@@ -21,12 +21,19 @@ Copyright 2026 3A Systems, LLC.
 [#how-to-enable-cors]
 == How to Enable CORS
 
-Open the administrator console. In the top menu, select Configure → Global Services.
+In OpenAM 14.8.4 and later, open the administrator console and select *Configure* → *Global Services*.
 
 image:images/how-to/openam-spa-oauth2/4-global-services.png[OpenAM Global Services]
 
-Next, go to CORS Settings and enable CORS support
+Open *CORS Settings* and turn on *Enabled*.
+Under *Allowed Origins*, replace the default `+*+` with the origins of the applications that call OpenAM, for example `+https://app.example.com+`.
+Set *Accepted Methods* and *Allowed Headers* to the HTTP methods and request headers those applications use.
 
 image:images/how-to/openam-spa-oauth2/5-cors-settings.png[OpenAM CORS settings]
 
-Pres the `Save Changes` button.
+Select *Save Changes*.
+
+On OpenAM 14.x releases before 14.8.4, including 14.7.1, configure CORS in `WEB-INF/web.xml` before deploying the WAR.
+Uncomment both the `CORSFilter` declaration and its `<filter-mapping>` for `/json/*`.
+Set the required `origins` and `methods` parameters to comma-separated lists of allowed origins and HTTP methods.
+Replace the example values for optional parameters such as `headers` and `expectedHostname`, or remove those parameters if unused. Deploy the updated WAR.
