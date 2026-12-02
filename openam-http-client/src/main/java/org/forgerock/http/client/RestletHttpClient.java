@@ -25,6 +25,7 @@ import org.restlet.Client;
 import org.restlet.Request;
 import org.restlet.Response;
 import org.restlet.data.*;
+import org.restlet.engine.Edition;
 import org.restlet.engine.header.HeaderConstants;
 import org.restlet.util.Series;
 
@@ -42,6 +43,12 @@ import java.util.*;
  */
 @Deprecated
 public abstract class RestletHttpClient {
+
+    static {
+        // Preserve the caller's JUL configuration when this client initializes Restlet outside a servlet container.
+        Edition.JEE.setCurrentEdition();
+    }
+
     final HttpClientRequestFactory httpClientRequestFactory =
             InjectorHolder.getInstance(HttpClientRequestFactory.class);
 

@@ -61,6 +61,10 @@ jobs:
       env:
         MAVEN_OPTS: ${{ matrix.os == 'ubuntu-latest' && '-Xmx6g' || '-Xmx4g' }} -Dhttps.protocols=TLSv1.2 -Dmaven.wagon.httpconnectionManager.ttlSeconds=120 -Dmaven.wagon.http.retryHandler.requestSentEnabled=true -Dmaven.wagon.http.retryHandler.count=10
       run: mvn --batch-mode --errors --update-snapshots verify --file pom.xml ${{ steps.maven-profile-flag.outputs.MAVEN_PROFILE_FLAG }}
+    - name: Test the packaged upgrade CLI
+      if: matrix.os == 'ubuntu-latest' && matrix.java == '11'
+      working-directory: openam-distribution/openam-distribution-ssoconfiguratortools
+      run: python3 src/test/python/check-upgrade-tool.py target/SSOConfiguratorTools-*.zip
     - name: Check How-To documentation links
       if: matrix.os == 'ubuntu-latest' && matrix.java == '11'
       run: |
@@ -99,9 +103,16 @@ jobs:
           name: ubuntu-latest-11
       - name: Get latest release version
         shell: bash
-        run:   |
-          export git_version_last="$(curl -i -o - --silent https://api.github.com/repos/OpenIdentityPlatform/OpenAM/releases/latest | grep -m1 "\"name\"" | cut -d\" -f4)" ; echo "last release: $git_version_last"
-          echo "release_version=$git_version_last" >> $GITHUB_ENV
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          release_version=$(gh api repos/OpenIdentityPlatform/OpenAM/releases/latest --jq '.tag_name // empty')
+          if [[ -z "$release_version" ]]; then
+            echo "::error::Latest OpenAM release is missing tag_name"
+            exit 1
+          fi
+          echo "last release: $release_version"
+          echo "release_version=$release_version" >> "$GITHUB_ENV"
       - name: Docker meta
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
