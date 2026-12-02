@@ -54,6 +54,9 @@ docker run -v "$PWD/openam-data:/usr/openam/config" \
     openidentityplatform/openam
 ....
 
+If the setup wizard appears after a host reboot, check that the expected filesystem is mounted on the Docker host and that `boot.json` is readable in the host directory (`./openam-data` in this example).
+If the container started before the filesystem was mounted, restart it so OpenAM can read the existing configuration.
+
 To let Docker manage the storage and its initial permissions, use a named volume.
 
 ....
