@@ -15,6 +15,9 @@
  */
 
 import { readFile } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { json as readJson } from "node:stream/consumers";
 import { expect, test } from "@playwright/test";
 import { OPENAM_BASE, getAdminToken } from "../common/openam-commons.mjs";
 
@@ -36,6 +39,22 @@ function postSoap(request, path, data) {
       SOAPAction: '""',
     },
     maxRedirects: 0,
+  });
+}
+
+// Playwright includes request headers in failed API steps. Send login directly to OpenAM.
+function postAuthentication(url, { headers }, ignoreHTTPSErrors) {
+  const endpoint = new URL(url);
+  const send = endpoint.protocol === "https:" ? httpsRequest : httpRequest;
+  return new Promise((resolve, reject) => {
+    const request = send(endpoint, {
+      method: "POST",
+      headers,
+      rejectUnauthorized: !ignoreHTTPSErrors,
+      signal: AbortSignal.timeout(30_000),
+    }, (response) => resolve({ json: () => readJson(response) }));
+    request.once("error", reject);
+    request.end();
   });
 }
 
@@ -105,12 +124,15 @@ test("SMSObjectIF.getRootSuffix returns the configured root DN", async ({ reques
   });
 });
 
-// Playwright traces include the login headers and the SOAP payload containing the token.
+// Playwright traces include the SOAP payload containing the administrator token.
 const testWithoutTrace = test.extend({ trace: "off" });
 
-testWithoutTrace("SMSObjectIF.read returns a hashMap for the services entry", async ({ request, page }) => {
+testWithoutTrace("SMSObjectIF.read returns a hashMap for the services entry", async ({ request, page, ignoreHTTPSErrors }) => {
   const rootSuffix = configuredRootSuffix();
-  const token = await getAdminToken(request).catch(() => {
+  const authRequest = {
+    post: (url, options) => postAuthentication(url, options, ignoreHTTPSErrors),
+  };
+  const token = await getAdminToken(authRequest).catch(() => {
     throw new Error("Administrator authentication request failed");
   });
   expect(typeof token === "string" && token.length > 0,
