@@ -236,10 +236,30 @@ public class ResourceOwnerSessionValidator {
     /** A login requested for the submitted code must satisfy its ACR before the user can confirm it. */
     public void requireSessionForDeviceVerification(OAuth2Request request, String acrValues, boolean acrLoginAttempted)
             throws ResourceOwnerAuthenticationRequired, AccessDeniedException, ServerException, NotFoundException {
+        requireDeviceSession(request, acrValues, acrLoginAttempted, null);
+    }
+
+    /** The initial form can also be shared by the provider in the user's session realm. */
+    public void requireSessionForDeviceForm(OAuth2Request request, URI formAddress)
+            throws ResourceOwnerAuthenticationRequired, AccessDeniedException, ServerException, NotFoundException {
+        requireDeviceSession(request, null, false, formAddress);
+    }
+
+    private void requireDeviceSession(OAuth2Request request, String acrValues, boolean acrLoginAttempted, URI formAddress)
+            throws ResourceOwnerAuthenticationRequired, AccessDeniedException, ServerException, NotFoundException {
         SSOToken token = getResourceOwnerSession(request);
         try {
-            if (token == null || !ssoTokenManager.isValidToken(token) || !isSessionInRealm(token, request)) {
+            if (token == null || !ssoTokenManager.isValidToken(token)) {
                 throw authenticationRequired(request);
+            }
+            if (!isSessionInRealm(token, request)) {
+                if (formAddress == null) {
+                    throw authenticationRequired(request);
+                }
+                String sessionRealm = dnWrapper.orgNameToRealmName(token.getProperty("Organization"));
+                if (!providerSettingsFactory.advertisesVerificationAddress(sessionRealm, formAddress)) {
+                    throw authenticationRequired(request);
+                }
             }
             ACRValue requested = isEmpty(acrValues) ? null : chooseBestAcrValue(request, acrValues.split("\\s+"));
             if (requested != null && !setCurrentAcr(token, request, acrValues)) {
@@ -448,8 +468,10 @@ public class ResourceOwnerSessionValidator {
             String moduleName, String serviceName, String locale, boolean forceAuth)
             throws URISyntaxException, ServerException, NotFoundException {
 
-        final Request req = request.getRequest();
-        final String authURL = getAuthURL(getHttpServletRequest(req));
+        String authURL = request.getDefaultLoginUrl();
+        if (authURL == null) {
+            authURL = getAuthURL(getHttpServletRequest(request.getRequest()));
+        }
         final URI authURI = new URI(authURL);
         final Reference loginRef = new Reference(authURI);
 

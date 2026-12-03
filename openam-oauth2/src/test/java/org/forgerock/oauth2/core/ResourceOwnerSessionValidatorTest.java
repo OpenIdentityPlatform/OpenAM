@@ -166,6 +166,23 @@ public class ResourceOwnerSessionValidatorTest {
     }
 
     @Test
+    public void deviceLoginUsesThePublicHttpsAddressBehindATlsProxy() throws Exception {
+        mockRequestRef();
+        mockSSOToken(NO_SESSION_TOKEN);
+        String returnUrl = "https://am.example.org:8443/sso/oauth2/device/user?realm=%2F";
+        given(mockOAuth2Request.getDefaultLoginUrl()).willReturn("https://am.example.org:8443/sso/UI/Login");
+        given(mockOAuth2Request.getLoginReturnUrl()).willReturn(returnUrl);
+
+        URI login = expectThrows(ResourceOwnerAuthenticationRequired.class,
+                () -> resourceOwnerSessionValidator.requireSessionForDeviceVerification(mockOAuth2Request)).getRedirectUri();
+
+        assertEquals(login.getScheme(), "https");
+        assertEquals(login.getAuthority(), "am.example.org:8443");
+        assertEquals(login.getPath(), "/sso/UI/Login");
+        assertEquals(new Reference(login).getQueryAsForm().getFirstValue("goto"), returnUrl);
+    }
+
+    @Test
     public void deviceFormShouldRequireLoginWithoutASession() throws Exception {
         mockRequestRef();
         mockSSOToken(NO_SESSION_TOKEN);

@@ -42,6 +42,15 @@
        text! URL it loads, and those URLs are recorded by access logs and shared caches. Bump
        this value the next time the device page's contract changes. -->
   var require = { urlArgs: "v=device-flow-2" };
+  <#if secureFormUrl??>
+  <#-- Only the browser sees the public protocol when a proxy terminates TLS. -->
+  var secureForm = new URL("${secureFormUrl?js_string}");
+  if (location.protocol === "http:" && location.hostname === secureForm.hostname) {
+      require.skipDataMain = true;
+      secureForm.hash = location.hash;
+      location.replace(secureForm.href);
+  }
+  </#if>
 </script>
 <script data-main="${baseUrl?html}/XUI/main-device" src="${baseUrl?html}/XUI/libs/requirejs-2.3.7-min.js"></script>
 <script type="text/javascript">

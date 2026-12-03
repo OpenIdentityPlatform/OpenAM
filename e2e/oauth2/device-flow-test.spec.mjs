@@ -397,6 +397,30 @@ test.describe("OAuth2 device verification endpoint", () => {
         });
     }
 
+    test("A legacy HTTP bookmark upgrades before code entry and resumes after HTTPS login", async ({ page, request }) => {
+        const bookmark = process.env.OPENAM_DEVICE_LEGACY_HTTP_URL;
+        test.skip(!bookmark, "Requires an HTTP verification URL with a same-host HTTPS Base URL Source");
+        const code = await startDeviceAuthorization(request);
+        await page.goto(bookmark);
+        const field = page.locator("#deviceUserCode");
+        await expect(field).toBeVisible();
+        const form = new URL(page.url());
+        expect(form.protocol).toBe("https:");
+        expect(form.hostname).toBe(new URL(bookmark).hostname);
+        expect(form.searchParams.has("realm")).toBe(false);
+
+        const submitted = await submitUserCodeForm(page, code.user_code);
+        expect(submitted.status()).toBe(303);
+        const cookie = (await submitted.headerValues("set-cookie")).find(value => value.startsWith("__Host-am-device-flow-"));
+        expect(cookie).toMatch(/; Secure(?:;|$)/i);
+        await submitXuiLogin(page, USERNAME, PASSWORD);
+        await expect(field).toHaveValue(code.user_code);
+        await expectStillPending(request, code.device_code, "login alone cannot approve the device");
+        await page.locator('button[type="submit"]').click();
+        await expect(page.getByRole("heading", { name: "Done!" })).toBeVisible();
+        expect((await pollForTokens(request, code.device_code)).ok()).toBeTruthy();
+    });
+
     test.describe("Verification in a child realm on a shared hostname", () => {
         let realm, admin, realmUrl, oauthUrl, username;
         const clientId = "device_verification_client";
@@ -457,6 +481,46 @@ test.describe("OAuth2 device verification endpoint", () => {
             await expect(page.getByRole("heading", { name: "Done!" })).toBeVisible();
             expect((await pollForTokens(request, code.device_code, clientId, oauthUrl, OIDC_CLIENT_SECRET)).ok()).toBeTruthy();
         });
+
+        for (const sessionRealm of ["child", "root"]) {
+            test(`A configured shared Verification URL accepts a child code from a ${sessionRealm} session`,
+                async ({ page, request }) => {
+                    const shared = `${OPENAM_BASE}/oauth2/device/user?realm=%2F`;
+                    const provider = `${realmUrl}/realm-config/services/oauth-oidc`;
+                    const headers = { iPlanetDirectoryPro: admin, "Accept-API-Version": "protocol=1.0,resource=1.0" };
+                    const original = await (await request.get(provider, { headers })).json();
+                    const config = { ...original, deviceCodeConfig: { ...original.deviceCodeConfig, verificationUrl: shared } };
+                    expect((await request.put(provider, { headers, data: config })).ok()).toBeTruthy();
+                    try {
+                        const code = await startDeviceAuthorization(request, clientId, oauthUrl);
+                        expect(code.verification_uri).toBe(shared);
+                        const login = new URL(`${OPENAM_BASE}/UI/Login`);
+                        login.searchParams.set("realm", sessionRealm === "root" ? "/" : `/${realm}`);
+                        login.searchParams.set("goto", code.verification_uri);
+                        await page.goto(login.href);
+                        await submitXuiLogin(page, sessionRealm === "root" ? USERNAME : username, PASSWORD);
+                        await expect(page).toHaveURL(code.verification_uri);
+                        const submitted = await submitUserCodeForm(page, code.user_code);
+                        if (sessionRealm === "root") {
+                            expect(submitted.status()).toBe(303);
+                            expect(new URL(submitted.headers().location).searchParams.get("realm")).toBe(`/${realm}`);
+                            await expectStillPending(request, code.device_code, "child login is required",
+                                clientId, oauthUrl, OIDC_CLIENT_SECRET);
+                            const switchRealm = page.getByRole("link", { name: "Log in to new site" });
+                            await expect(switchRealm.or(page.locator("#idToken1")).first()).toBeVisible({ timeout: 30_000 });
+                            if (await switchRealm.isVisible()) await switchRealm.click();
+                            await submitXuiLogin(page, username, PASSWORD);
+                            await expect(page.locator("#deviceUserCode")).toHaveValue(code.user_code);
+                            await page.locator('button[type="submit"]').click();
+                        }
+                        await expect(page.getByRole("heading", { name: "Done!" })).toBeVisible();
+                        expect((await pollForTokens(request, code.device_code, clientId, oauthUrl, OIDC_CLIENT_SECRET)).ok()).toBeTruthy();
+                    } finally {
+                        const restored = await request.put(provider, { headers, data: original });
+                        expect(restored.ok(), "restore the shared verification URL: " + restored.status()).toBeTruthy();
+                    }
+                });
+        }
 
         async function expectDeviceAcr(request, deviceCode) {
             const exchange = await pollForTokens(request, deviceCode, clientId, oauthUrl, OIDC_CLIENT_SECRET);

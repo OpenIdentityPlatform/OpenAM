@@ -76,6 +76,7 @@ import org.restlet.ext.freemarker.TemplateRepresentation;
 import org.restlet.representation.Representation;
 import org.restlet.routing.Router;
 import org.testng.annotations.BeforeMethod;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 /**
@@ -107,6 +108,7 @@ public class DeviceCodeVerificationResourceCsrfTest {
     private DeviceCode deviceCode;
     private TokenStore tokenStore;
     private CsrfProtection csrfProtection;
+    private OAuth2ProviderSettingsFactory providerSettingsFactory;
     private OAuth2ProviderSettings providerSettings;
     private ClientRegistration clientRegistration;
     private ResourceOwnerSessionValidator resourceOwnerSessionValidator;
@@ -145,8 +147,9 @@ public class DeviceCodeVerificationResourceCsrfTest {
         when(tokenStore.readDeviceCode(USER_CODE, o2request)).thenReturn(deviceCode);
 
         providerSettings = mock(OAuth2ProviderSettings.class);
-        OAuth2ProviderSettingsFactory providerSettingsFactory = mock(OAuth2ProviderSettingsFactory.class);
+        providerSettingsFactory = mock(OAuth2ProviderSettingsFactory.class);
         when(providerSettingsFactory.get(o2request)).thenReturn(providerSettings);
+        when(providerSettingsFactory.advertisesVerificationAddress(anyString(), any(URI.class))).thenCallRealMethod();
 
         clientRegistration = mock(ClientRegistration.class);
         ClientRegistrationStore clientRegistrationStore = mock(ClientRegistrationStore.class);
@@ -198,9 +201,13 @@ public class DeviceCodeVerificationResourceCsrfTest {
     }
 
     private static DeviceCode newDeviceCode() {
+        return newDeviceCode("/");
+    }
+
+    private static DeviceCode newDeviceCode(String realm) {
         return new DeviceCode("DEVICE-CODE", USER_CODE, null, CLIENT_ID, null, "device_code", null, null, null,
                 null, null, null, null, System.currentTimeMillis() + 60000L,
-                Collections.singleton("openid"), "/", null, null, "audit-tracking-id");
+                Collections.singleton("openid"), realm, null, null, "audit-tracking-id");
     }
 
     /** Realm allows implied consent and the client asks for it, so the skip-consent branch is taken. */
@@ -523,7 +530,7 @@ public class DeviceCodeVerificationResourceCsrfTest {
         givenARequestTo(ENDPOINT + "?realm=%2Fchild");
         URI login = URI.create("https://login.example.com/");
         doThrow(new ResourceOwnerAuthenticationRequired(login)).when(resourceOwnerSessionValidator)
-                .requireSessionForDeviceVerification(o2request);
+                .requireSessionForDeviceForm(eq(o2request), any(URI.class));
 
         assertThat(resource.userCodeForm()).isNull();
         assertThat(response.getStatus().getCode()).isEqualTo(303);
@@ -533,9 +540,19 @@ public class DeviceCodeVerificationResourceCsrfTest {
     }
 
     @Test
+    public void legacyFormUsesThePublicHttpsPortAndContextWithoutAddingARealm() throws Exception {
+        givenARequestTo(ENDPOINT + "?ui_locales=fr");
+        when(baseUrlProvider.getRootURL(servletRequest)).thenReturn("https://openam.example.com:8443/sso");
+
+        assertThat(resource.userCodeForm()).isSameAs(page);
+        assertThat(renderedFormDataModel()).containsEntry("secureFormUrl",
+                "https://openam.example.com:8443/sso/oauth2/device/user?ui_locales=fr");
+    }
+
+    @Test
     public void shouldShowTheCodeFormBeforeCheckingTheRealmOnALegacyAddress() throws Exception {
         doThrow(new ResourceOwnerAuthenticationRequired(URI.create("https://login.example.com/root")))
-                .when(resourceOwnerSessionValidator).requireSessionForDeviceVerification(o2request);
+                .when(resourceOwnerSessionValidator).requireSessionForDeviceForm(eq(o2request), any(URI.class));
 
         assertThat(resource.userCodeForm()).isSameAs(page);
         assertThat(renderedFormDataModel()).containsEntry("csrf", CSRF_TOKEN);
@@ -558,11 +575,11 @@ public class DeviceCodeVerificationResourceCsrfTest {
         givenARequestTo(ENDPOINT + "?realm=%2Fchild&acr_values=device");
         when(o2request.getParameter("realm")).thenReturn("/child");
         doThrow(new ResourceOwnerAuthenticationRequired(URI.create("https://login.example.com/")))
-                .when(resourceOwnerSessionValidator).requireSessionForDeviceVerification(o2request);
+                .when(resourceOwnerSessionValidator).requireSessionForDeviceForm(eq(o2request), any(URI.class));
         resource.userCodeForm();
 
         ArgumentCaptor<Supplier<String>> target = ArgumentCaptor.forClass(Supplier.class);
-        verify(o2request).setLoginReturnUrl(target.capture());
+        verify(o2request).setLoginUrls(eq("http://openam.example.com:8080/openam/UI/Login"), target.capture());
         Reference address = new Reference(target.getValue().get());
         assertThat(address.getQueryAsForm().getFirstValue("realm")).isEqualTo("/child");
         assertThat(address.getQueryAsForm().getFirstValue("device_flow")).isNull();
@@ -570,10 +587,42 @@ public class DeviceCodeVerificationResourceCsrfTest {
         verify(continuations, never()).create(any(Token.class));
     }
 
+    @DataProvider
+    public Object[][] sharedAddresses() {
+        return new Object[][] {
+            {ENDPOINT + "?realm=%2F", ENDPOINT + "?realm=%2F", true},
+            {ENDPOINT + "?realm=%2F", CONTEXT_PATH + "/oauth2/device/user?realm=/#code", true},
+            {ENDPOINT + "?realm=%2F", "http://other.example.com/openam/oauth2/device/user?realm=%2F", false},
+            {ENDPOINT + "?realm=%2F", ENDPOINT + "?realm=%2Fother", false}
+        };
+    }
+
+    @Test(dataProvider = "sharedAddresses")
+    public void firstSubmissionAcceptsOnlyAnAddressAdvertisedByTheIssuingRealm(String address, String configured,
+            boolean shared) throws Exception {
+        givenARequestTo(address);
+        deviceCode = newDeviceCode("/child");
+        when(tokenStore.readDeviceCode(USER_CODE, o2request)).thenReturn(deviceCode);
+        when(o2request.getParameter("realm")).thenReturn("/");
+        when(providerSettingsFactory.getRealmProviderSettings("/child")).thenReturn(providerSettings);
+        when(providerSettings.getVerificationUrl()).thenReturn(configured);
+        givenConsentIsImplied();
+
+        resource.verify(null);
+
+        assertThat(deviceCode.isAuthorized()).isEqualTo(shared);
+        if (shared) {
+            assertThat(restletRequest.getAttributes()).containsEntry("realm", "/child");
+        } else {
+            assertThat(renderedFormDataModel()).containsEntry("errorCode", "not_found");
+        }
+    }
+
     @Test
     public void qualifiedAddressRejectsACodeFromAnotherRealm() throws Exception {
         givenARequestTo(ENDPOINT + "?realm=%2Fchild");
         when(o2request.getParameter("realm")).thenReturn("/child");
+        when(providerSettingsFactory.getRealmProviderSettings("/")).thenReturn(providerSettings);
         givenConsentIsImplied();
         assertThat(resource.verify(null)).isSameAs(page);
         assertThat(renderedFormDataModel()).containsEntry("errorCode", "not_found");

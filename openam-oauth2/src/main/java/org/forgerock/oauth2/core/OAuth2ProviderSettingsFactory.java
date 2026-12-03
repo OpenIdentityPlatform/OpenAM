@@ -17,6 +17,8 @@
 
 package org.forgerock.oauth2.core;
 
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -25,6 +27,7 @@ import jakarta.inject.Singleton;
 
 import org.forgerock.oauth2.core.exceptions.NotFoundException;
 import org.forgerock.oauth2.core.exceptions.OAuth2ProviderNotFoundException;
+import org.forgerock.oauth2.core.exceptions.ServerException;
 import org.forgerock.oauth2.resources.ResourceSetStore;
 import org.forgerock.openam.oauth2.AgentClientRegistration;
 import org.forgerock.openam.oauth2.OAuth2Constants;
@@ -34,8 +37,10 @@ import org.forgerock.openam.oauth2.resources.ResourceSetStoreFactory;
 import org.forgerock.openam.sm.ServiceConfigManagerFactory;
 import org.forgerock.openam.utils.OpenAMSettings;
 import org.forgerock.openam.utils.OpenAMSettingsImpl;
+import org.forgerock.openam.utils.StringUtils;
 import org.forgerock.services.context.Context;
 import org.forgerock.util.Reject;
+import org.restlet.data.Reference;
 
 import com.sun.identity.shared.debug.Debug;
 import com.sun.identity.sm.DNMapper;
@@ -100,6 +105,34 @@ public class OAuth2ProviderSettingsFactory implements ServiceListener {
      */
     public OAuth2ProviderSettings getRealmProviderSettings(String realm) throws NotFoundException {
         return getRealmOAuth2ProviderSettings(realm);
+    }
+
+    /** Whether this realm explicitly advertises the address used to open the device form. */
+    public boolean advertisesVerificationAddress(String realm, URI address) throws ServerException {
+        try {
+            String configured = getRealmProviderSettings(realm).getVerificationUrl();
+            if (StringUtils.isBlank(configured)) {
+                return false;
+            }
+            URI advertised = new URI(configured);
+            if (!advertised.isAbsolute() && !configured.startsWith("/")) {
+                return false;
+            }
+            Reference target = new Reference(address.resolve(advertised));
+            target.setFragment(null);
+            if (target.hasQuery()) {
+                target.setQuery(target.getQueryAsForm().getQueryString());
+            }
+            // The browser upgrades a same-host HTTP bookmark to the public HTTPS port before code entry.
+            Reference form = new Reference(address).normalize();
+            if ("http".equalsIgnoreCase(target.getScheme()) && "https".equalsIgnoreCase(form.getScheme())) {
+                target.setScheme("https");
+                target.setHostPort(form.getHostPort() == -1 ? null : form.getHostPort());
+            }
+            return target.normalize().toUri().equals(form.toUri());
+        } catch (NotFoundException | URISyntaxException e) {
+            return false;
+        }
     }
 
     /**

@@ -181,13 +181,17 @@ public class DeviceCodeVerificationResource extends ConsentRequiredResource {
         }
 
         String realm = request.getParameter(OAuth2Constants.Custom.REALM);
-        if (!isPending(deviceCode) || (flow != null && !flow.deviceCodeId.equals(deviceCode.getDeviceCode()))
-                || (!isLegacyAddress() && !deviceCode.getRealm().equals(realm))) {
+        if (!isPending(deviceCode) || (flow != null && !flow.deviceCodeId.equals(deviceCode.getDeviceCode()))) {
+            return unknownCode(request, flow);
+        }
+        if (!isLegacyAddress() && !deviceCode.getRealm().equals(realm)
+                && (flow != null || !providerSettingsFactory.advertisesVerificationAddress(deviceCode.getRealm(),
+                        publicFormAddress(getRootUrl(request)).toUri()))) {
             return unknownCode(request, flow);
         }
         addRequestParamsFromDeviceCode(restletRequest, deviceCode);
         final String loginHandle = flow == null ? DeviceVerificationFlow.newHandle() : flowId;
-        request.setLoginReturnUrl(() -> loginReturnUrl(request, loginHandle));
+        setLoginUrls(request, loginHandle);
 
         try {
             if (StringUtils.isNotEmpty(deviceCode.getAcrValues())) {
@@ -369,7 +373,11 @@ public class DeviceCodeVerificationResource extends ConsentRequiredResource {
         TemplateRepresentation response = getTemplateFactory(getContext()).getTemplateRepresentation(template);
         Map<String, String> dataModel = new HashMap<>();
         dataModel.put("errorCode", errorCode);
-        dataModel.put("baseUrl", getRootUrl(request));
+        String rootUrl = getRootUrl(request);
+        dataModel.put("baseUrl", rootUrl);
+        if (FORM.equals(template) && "https".equalsIgnoreCase(new Reference(rootUrl).getScheme())) {
+            dataModel.put("secureFormUrl", publicFormAddress(rootUrl).toString());
+        }
         List<String> locale = new ArrayList<>();
         for (Preference<Language> language : getRequest().getClientInfo().getAcceptedLanguages()) {
             locale.add(language.getMetadata().getName());
@@ -456,10 +464,12 @@ public class DeviceCodeVerificationResource extends ConsentRequiredResource {
                 // A shared hostname cannot identify the realm of a code entered on a legacy URL.
                 return getUserCodeForm(request);
             }
-            request.setLoginReturnUrl(() -> loginReturnUrl(request, flowId));
+            setLoginUrls(request, flowId);
             if (code != null && StringUtils.isNotEmpty(code.getAcrValues())) {
                 getRequest().getAttributes().put(OAuth2Constants.Params.ACR_VALUES, code.getAcrValues());
                 resourceOwnerSessionValidator.requireSessionForDeviceVerification(request, code.getAcrValues(), true);
+            } else if (flow == null) {
+                resourceOwnerSessionValidator.requireSessionForDeviceForm(request, publicFormAddress(getRootUrl(request)).toUri());
             } else {
                 resourceOwnerSessionValidator.requireSessionForDeviceVerification(request);
             }
@@ -516,12 +526,16 @@ public class DeviceCodeVerificationResource extends ConsentRequiredResource {
                 ServletUtils.getRequest(getRequest()));
     }
 
-    private String loginReturnUrl(OAuth2Request request, String handle) {
-        Reference address = verificationAddress(request);
-        if (handle != null) {
-            address.addQueryParameter(DeviceVerificationFlow.PARAMETER, handle);
-        }
-        return address.toString();
+    private void setLoginUrls(OAuth2Request request, String handle) {
+        String rootUrl = getRootUrl(request);
+        request.setLoginUrls(rootUrl + "/UI/Login", () -> {
+            Reference address = DeviceCodeResource.defaultVerificationAddress(rootUrl,
+                    request.getParameter(OAuth2Constants.Custom.REALM));
+            if (handle != null) {
+                address.addQueryParameter(DeviceVerificationFlow.PARAMETER, handle);
+            }
+            return address.toString();
+        });
     }
 
     /**
@@ -541,14 +555,19 @@ public class DeviceCodeVerificationResource extends ConsentRequiredResource {
      * @return The same address without its user code, or {@code null} if it carries none.
      */
     private Reference withoutUserCode(OAuth2Request request) {
-        final Form query = getRequest().getResourceRef().getQueryAsForm();
-        if (!query.removeAll(OAuth2Constants.DeviceCode.USER_CODE)) {
+        if (getRequest().getResourceRef().getQueryAsForm().getFirst(OAuth2Constants.DeviceCode.USER_CODE) == null) {
             return null;
         }
+        return publicFormAddress(getRootUrl(request));
+    }
+
+    private Reference publicFormAddress(String rootUrl) {
+        final Form query = getRequest().getResourceRef().getQueryAsForm();
+        query.removeAll(OAuth2Constants.DeviceCode.USER_CODE);
         // Both undecoded, so the path keeps the encoding the browser sent it with
         final HttpServletRequest servletRequest = ServletUtils.getRequest(getRequest());
         final String path = servletRequest.getRequestURI().substring(servletRequest.getContextPath().length());
-        final Reference redirect = new Reference(getRootUrl(request) + path);
+        final Reference redirect = new Reference(rootUrl + path);
         redirect.setQuery(query.isEmpty() ? null : query.getQueryString());
         return redirect;
     }

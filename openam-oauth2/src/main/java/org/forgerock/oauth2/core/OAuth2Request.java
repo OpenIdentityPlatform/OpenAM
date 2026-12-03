@@ -57,6 +57,7 @@ public class OAuth2Request {
     private final Request request;
     private final JacksonRepresentationFactory jacksonRepresentationFactory;
     private String sessionId;
+    private String defaultLoginUrl;
     private Supplier<String> loginReturnUrl;
     private JsonValue body;
     private ClientRegistration clientRegistration;
@@ -302,7 +303,17 @@ public class OAuth2Request {
 
     /** Supplies a browser-bound return address only if this request actually needs a login. */
     public void setLoginReturnUrl(Supplier<String> loginReturnUrl) {
+        setLoginUrls(null, loginReturnUrl);
+    }
+
+    /** Supplies the public login endpoint and its return address for device verification. */
+    public void setLoginUrls(String defaultLoginUrl, Supplier<String> loginReturnUrl) {
+        this.defaultLoginUrl = defaultLoginUrl;
         this.loginReturnUrl = loginReturnUrl;
+    }
+
+    public String getDefaultLoginUrl() {
+        return defaultLoginUrl;
     }
 
     public String getLoginReturnUrl() {
