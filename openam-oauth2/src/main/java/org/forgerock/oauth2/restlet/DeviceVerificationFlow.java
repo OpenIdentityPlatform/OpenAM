@@ -18,76 +18,118 @@ package org.forgerock.oauth2.restlet;
 
 import static org.forgerock.openam.utils.Time.currentTimeMillis;
 
-import jakarta.servlet.http.HttpSession;
-import java.io.Serializable;
-import java.util.LinkedHashMap;
+import com.google.common.hash.Hashing;
+import com.sun.identity.shared.encode.CookieUtils;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import java.nio.charset.StandardCharsets;
+import java.util.Calendar;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 import org.forgerock.oauth2.core.DeviceCode;
+import org.forgerock.openam.cts.CTSPersistentStore;
+import org.forgerock.openam.cts.api.tokens.Token;
+import org.forgerock.openam.cts.exceptions.CoreTokenException;
+import org.forgerock.openam.tokens.CoreTokenField;
+import org.forgerock.openam.tokens.TokenType;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
-/** The browser's pending device verifications, indexed by opaque login return handles. */
-final class DeviceVerificationFlow implements Serializable {
-    private static final long serialVersionUID = 1L;
+/** Browser-bound reference to a pending device code, shared by all servers through CTS. */
+final class DeviceVerificationFlow {
     static final String PARAMETER = "device_flow";
-    private static final String ATTRIBUTE = DeviceVerificationFlow.class.getName();
-    private static final int MAX_FLOWS = 16;
+    private static final Pattern HANDLE = Pattern.compile("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}");
+    private static final Logger logger = LoggerFactory.getLogger("OAuth2Provider");
+    private static final CoreTokenField DEVICE = CoreTokenField.STRING_ONE;
+    private static final CoreTokenField CLIENT = CoreTokenField.STRING_TWO;
+    private static final CoreTokenField REALM = CoreTokenField.STRING_THREE;
 
-    final String realm;
-    final String userCode;
-    // Null for the initial realm login, even if its verification URI included an ACR hint.
-    final String loginAcrValues;
-    private final String deviceCodeId;
-    private final long expires;
+    final String deviceCodeId;
+    final String clientId;
+    private final String storeId;
 
-    private DeviceVerificationFlow(String realm, DeviceCode code) {
-        this.realm = realm;
-        userCode = code == null ? null : code.getUserCode();
-        loginAcrValues = code == null ? null : code.getAcrValues();
-        deviceCodeId = code == null ? null : code.getDeviceCode();
-        expires = code == null ? Long.MAX_VALUE : code.getExpiryTime();
+    private DeviceVerificationFlow(Token token) {
+        storeId = token.getTokenId();
+        deviceCodeId = token.getAttribute(DEVICE);
+        clientId = token.getAttribute(CLIENT);
     }
 
-    boolean accepts(DeviceCode code) {
-        return realm.equals(code.getRealm()) && (deviceCodeId == null || deviceCodeId.equals(code.getDeviceCode()));
+    static String newHandle() {
+        return UUID.randomUUID().toString();
     }
 
-    static String save(HttpSession session, String realm, DeviceCode code) {
-        String id = UUID.randomUUID().toString();
-        synchronized (session) {
-            LinkedHashMap<String, DeviceVerificationFlow> flows = flows(session);
-            flows.values().removeIf(flow -> flow.expires <= currentTimeMillis());
-            if (flows.size() >= MAX_FLOWS) {
-                flows.remove(flows.keySet().iterator().next());
-            }
-            flows.put(id, new DeviceVerificationFlow(realm, code));
-            session.setAttribute(ATTRIBUTE, flows);
+    // Only the browser that submitted the code has both halves of the lookup key.
+    private static String storeId(String handle, String secret) {
+        return "device-flow-" + Hashing.sha256().hashString(handle + ":" + secret, StandardCharsets.US_ASCII);
+    }
+
+    private static String cookieName(String handle, boolean secure) {
+        return (secure ? "__Host-" : "") + "am-device-flow-" + handle;
+    }
+
+    static void save(CTSPersistentStore store, String handle, DeviceCode code, boolean secure,
+            HttpServletResponse response) throws OAuth2RestletException {
+        String secret = newHandle();
+        Token token = new Token(storeId(handle, secret), TokenType.GENERIC);
+        token.setAttribute(DEVICE, code.getDeviceCode());
+        token.setAttribute(CLIENT, code.getClientId());
+        token.setAttribute(REALM, code.getRealm());
+        Calendar expiry = Calendar.getInstance();
+        expiry.setTimeInMillis(code.getExpiryTime());
+        token.setExpiryTimestamp(expiry);
+        try {
+            store.create(token);
+        } catch (CoreTokenException e) {
+            throw unavailable(e);
         }
-        return id;
+        // Per-flow cookies keep concurrent logins in different tabs independent.
+        long remaining = Math.max(0, code.getExpiryTime() - currentTimeMillis());
+        long seconds = TimeUnit.MILLISECONDS.toSeconds(remaining) + 1;
+        setCookie(response, handle, secret, secure, seconds);
     }
 
-    static DeviceVerificationFlow find(HttpSession session, String id) {
-        if (session == null) {
+    private static void setCookie(HttpServletResponse response, String handle, String secret, boolean secure,
+            long maxAge) {
+        String sameSite = CookieUtils.getCookieSameSite();
+        response.addHeader("Set-Cookie", cookieName(handle, secure) + "=" + secret + "; Path=/; HttpOnly; Max-Age="
+                + maxAge + (secure ? "; Secure" : "") + "; SameSite=" + (sameSite == null ? "Lax" : sameSite));
+    }
+
+    static DeviceVerificationFlow find(CTSPersistentStore store, String handle, String realm, boolean secure,
+            HttpServletRequest request) throws OAuth2RestletException {
+        if (!HANDLE.matcher(handle).matches()) {
             return null;
         }
-        synchronized (session) {
-            DeviceVerificationFlow flow = flows(session).get(id);
-            return flow != null && flow.expires > currentTimeMillis() ? flow : null;
+        String secret = CookieUtils.getCookieValueFromReq(request, cookieName(handle, secure));
+        if (secret == null || !HANDLE.matcher(secret).matches()) {
+            return null;
         }
-    }
-
-    static void remove(HttpSession session, String id) {
-        if (session != null) {
-            synchronized (session) {
-                LinkedHashMap<String, DeviceVerificationFlow> flows = flows(session);
-                flows.remove(id);
-                session.setAttribute(ATTRIBUTE, flows);
+        try {
+            Token token = store.read(storeId(handle, secret));
+            if (token == null || token.getType() != TokenType.GENERIC || !realm.equals(token.getAttribute(REALM))
+                    || token.getExpiryTimestamp().getTimeInMillis() <= currentTimeMillis()) {
+                return null;
             }
+            return new DeviceVerificationFlow(token);
+        } catch (CoreTokenException e) {
+            throw unavailable(e);
         }
     }
 
-    @SuppressWarnings("unchecked")
-    private static LinkedHashMap<String, DeviceVerificationFlow> flows(HttpSession session) {
-        LinkedHashMap<String, DeviceVerificationFlow> flows =
-                (LinkedHashMap<String, DeviceVerificationFlow>) session.getAttribute(ATTRIBUTE);
-        return flows == null ? new LinkedHashMap<>() : flows;
+    void remove(CTSPersistentStore store, String handle, boolean secure, HttpServletResponse response) {
+        setCookie(response, handle, "", secure, 0);
+        try {
+            store.delete(storeId);
+        } catch (CoreTokenException e) {
+            // The grant is already terminal; subsequent requests check its status, and CTS expires the reference.
+            logger.warn("Could not remove a completed device verification continuation", e);
+        }
+    }
+
+    private static OAuth2RestletException unavailable(CoreTokenException cause) {
+        logger.error("Device verification continuation store unavailable", cause);
+        return new OAuth2RestletException(503, "temporarily_unavailable",
+                "Device verification is temporarily unavailable", null);
     }
 }

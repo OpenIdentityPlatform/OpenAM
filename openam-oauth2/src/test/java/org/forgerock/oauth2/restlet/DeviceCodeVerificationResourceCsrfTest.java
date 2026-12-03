@@ -20,6 +20,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
@@ -31,11 +33,13 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpSession;
+import jakarta.servlet.http.Cookie;
+import jakarta.servlet.http.HttpServletResponse;
 import java.net.URI;
 import java.util.Collections;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 import org.forgerock.oauth2.core.AuthorizationService;
 import org.forgerock.oauth2.core.ClientRegistration;
@@ -50,6 +54,9 @@ import org.forgerock.oauth2.core.ResourceOwner;
 import org.forgerock.oauth2.core.ResourceOwnerSessionValidator;
 import org.forgerock.oauth2.core.TokenStore;
 import org.forgerock.oauth2.core.exceptions.ResourceOwnerAuthenticationRequired;
+import org.forgerock.openam.cts.CTSPersistentStore;
+import org.forgerock.openam.cts.api.tokens.Token;
+import org.forgerock.openam.cts.exceptions.CoreTokenException;
 import org.forgerock.openam.oauth2.OAuth2Constants;
 import org.forgerock.openam.oauth2.OAuth2Utils;
 import org.forgerock.openam.rest.jakarta.servlet.internal.ServletCall;
@@ -64,6 +71,7 @@ import org.restlet.data.CacheDirective;
 import org.restlet.data.ClientInfo;
 import org.restlet.data.Reference;
 import org.restlet.engine.adapter.HttpRequest;
+import org.restlet.engine.adapter.HttpResponse;
 import org.restlet.ext.freemarker.TemplateRepresentation;
 import org.restlet.representation.Representation;
 import org.restlet.routing.Router;
@@ -91,6 +99,8 @@ public class DeviceCodeVerificationResourceCsrfTest {
     private DeviceCodeVerificationResource resource;
     private Request restletRequest;
     private HttpServletRequest servletRequest;
+    private HttpServletResponse servletResponse;
+    private CTSPersistentStore continuations;
     private BaseURLProvider baseUrlProvider;
     private BaseURLProviderFactory baseURLProviderFactory;
     private OAuth2Request o2request;
@@ -110,8 +120,11 @@ public class DeviceCodeVerificationResourceCsrfTest {
         // A request that arrived through the servlet container, as every request to this endpoint does
         servletRequest = mock(HttpServletRequest.class);
         when(servletRequest.getContextPath()).thenReturn(CONTEXT_PATH);
+        servletResponse = mock(HttpServletResponse.class);
+        continuations = mock(CTSPersistentStore.class);
         ServletCall servletCall = mock(ServletCall.class);
         when(servletCall.getRequest()).thenReturn(servletRequest);
+        when(servletCall.getResponse()).thenReturn(servletResponse);
         HttpRequest httpRequest = mock(HttpRequest.class);
         when(httpRequest.getHttpCall()).thenReturn(servletCall);
         restletRequest = httpRequest;
@@ -161,10 +174,10 @@ public class DeviceCodeVerificationResourceCsrfTest {
         resource = new DeviceCodeVerificationResource(mock(XUIState.class), mock(Router.class),
                 baseURLProviderFactory, mock(OAuth2Representation.class), tokenStore, requestFactory,
                 authorizationService, providerSettingsFactory, mock(ExceptionHandler.class),
-                resourceOwnerSessionValidator, clientRegistrationStore, oAuth2Utils, csrfProtection);
+                resourceOwnerSessionValidator, clientRegistrationStore, oAuth2Utils, csrfProtection, continuations);
         resource = spy(resource);
         doReturn(restletRequest).when(resource).getRequest();
-        response = new Response(restletRequest);
+        response = new HttpResponse(servletCall, restletRequest);
         doReturn(response).when(resource).getResponse();
 
         // The endpoint reaches its template factory through the Restlet context, so putting one there is
@@ -529,23 +542,95 @@ public class DeviceCodeVerificationResourceCsrfTest {
     }
 
     @Test
-    public void loginReturnShouldRestoreOnlyTheSubmittingBrowsersCodeUntilItIsApproved() throws Exception {
-        HttpSession session = mock(HttpSession.class);
-        Map<String, Object> attributes = new ConcurrentHashMap<>();
-        doAnswer(call -> attributes.get(call.getArgument(0))).when(session).getAttribute(anyString());
-        doAnswer(call -> attributes.put(call.getArgument(0), call.getArgument(1)))
-                .when(session).setAttribute(anyString(), any());
+    public void staleContinuationReturnsToCleanRealmFormOnPost() throws Exception {
+        givenARequestTo(ENDPOINT + "?realm=%2F&device_flow=expired");
+        when(o2request.getQueryParameter("device_flow")).thenReturn("expired");
+        when(o2request.getParameter("realm")).thenReturn("/");
+        assertThat(resource.verify(null)).isNull();
+        assertThat(response.getStatus().getCode()).isEqualTo(303);
+        assertThat(response.getLocationRef().getQueryAsForm().getFirstValue("realm")).isEqualTo("/");
+        assertThat(response.getLocationRef().getQueryAsForm().getFirstValue("device_flow")).isNull();
+        assertDeviceCodeNotAuthorized();
+    }
+
+    @Test
+    public void firstLoginReturnsToTheRealmWithoutAllocatingAContinuation() throws Exception {
+        givenARequestTo(ENDPOINT + "?realm=%2Fchild&acr_values=device");
+        when(o2request.getParameter("realm")).thenReturn("/child");
+        doThrow(new ResourceOwnerAuthenticationRequired(URI.create("https://login.example.com/")))
+                .when(resourceOwnerSessionValidator).requireSessionForDeviceVerification(o2request);
+        resource.userCodeForm();
+
+        ArgumentCaptor<Supplier<String>> target = ArgumentCaptor.forClass(Supplier.class);
+        verify(o2request).setLoginReturnUrl(target.capture());
+        Reference address = new Reference(target.getValue().get());
+        assertThat(address.getQueryAsForm().getFirstValue("realm")).isEqualTo("/child");
+        assertThat(address.getQueryAsForm().getFirstValue("device_flow")).isNull();
+        verify(servletRequest, never()).getSession();
+        verify(continuations, never()).create(any(Token.class));
+    }
+
+    @Test
+    public void qualifiedAddressRejectsACodeFromAnotherRealm() throws Exception {
+        givenARequestTo(ENDPOINT + "?realm=%2Fchild");
+        when(o2request.getParameter("realm")).thenReturn("/child");
+        givenConsentIsImplied();
+        assertThat(resource.verify(null)).isSameAs(page);
+        assertThat(renderedFormDataModel()).containsEntry("errorCode", "not_found");
+        assertDeviceCodeNotAuthorized();
+    }
+
+    @Test
+    public void unavailableStoreKeepsTheDevicePending() throws Exception {
+        doThrow(new CoreTokenException("Store unavailable")).when(continuations).create(any(Token.class));
         deviceCode.setAcrValues("device");
-        String flowId = DeviceVerificationFlow.save(session, "/", deviceCode);
+        doThrow(new ResourceOwnerAuthenticationRequired(URI.create("https://login.example.com/")))
+                .when(resourceOwnerSessionValidator).requireSessionForDeviceVerification(o2request, "device", false);
+        try {
+            resource.verify(null);
+            fail("Expected a temporary storage failure");
+        } catch (OAuth2RestletException e) {
+            assertThat(e.getStatus().getCode()).isEqualTo(503);
+        }
+        assertDeviceCodeNotAuthorized();
+        assertThat(response.getLocationRef()).isNull();
+    }
+
+    @Test
+    public void firstSubmissionRequiresTheChainStoredOnTheCode() throws Exception {
+        givenConsentIsImplied();
+        deviceCode.setAcrValues("device");
+        doThrow(new ResourceOwnerAuthenticationRequired(URI.create("https://login.example.com/mapped")))
+                .when(resourceOwnerSessionValidator).requireSessionForDeviceVerification(o2request, "device", false);
+        assertThat(resource.verify(null)).isNull();
+        assertThat(response.getStatus().getCode()).isEqualTo(303);
+        assertDeviceCodeNotAuthorized();
+    }
+
+    @Test
+    public void loginReturnShouldRestoreOnlyTheSubmittingBrowsersCodeUntilItIsApproved() throws Exception {
+        Map<String, Token> records = new ConcurrentHashMap<>();
+        doAnswer(call -> {
+            Token token = call.getArgument(0);
+            records.put(token.getTokenId(), token);
+            return null;
+        }).when(continuations).create(any(Token.class));
+        when(continuations.read(anyString())).thenAnswer(call -> records.get(call.getArgument(0)));
+        doAnswer(call -> records.remove(call.<String>getArgument(0))).when(continuations).delete(anyString());
+        deviceCode.setAcrValues("device");
+        String flowId = DeviceVerificationFlow.newHandle();
+        DeviceVerificationFlow.save(continuations, flowId, deviceCode, false, servletResponse);
+        ArgumentCaptor<String> header = ArgumentCaptor.forClass(String.class);
+        verify(servletResponse).addHeader(eq("Set-Cookie"), header.capture());
+        String[] cookie = header.getValue().split(";", 2)[0].split("=", 2);
         givenARequestTo(ENDPOINT + "?realm=%2F&device_flow=" + flowId);
         when(o2request.<String>getParameter("realm")).thenReturn("/");
+        when(tokenStore.readDeviceCode(CLIENT_ID, deviceCode.getDeviceCode(), o2request)).thenReturn(deviceCode);
 
-        // A return address copied to another browser cannot restore the first browser's submission.
+        // A copied return address cannot restore another browser's submission.
         assertThat(resource.userCodeForm()).isNull();
         assertThat(response.getLocationRef().getQueryAsForm().getFirstValue("device_flow")).isNull();
-        when(servletRequest.getSession(false)).thenReturn(session);
-        assertThat(resource.userCodeForm()).isNull();
-        when(servletRequest.isRequestedSessionIdFromCookie()).thenReturn(true);
+        when(servletRequest.getCookies()).thenReturn(new Cookie[]{new Cookie(cookie[0], cookie[1])});
         assertThat(resource.userCodeForm()).isSameAs(page);
         assertThat(renderedFormDataModel()).containsEntry("userCode", USER_CODE).containsEntry("csrf", CSRF_TOKEN);
         assertDeviceCodeNotAuthorized();
@@ -559,7 +644,9 @@ public class DeviceCodeVerificationResourceCsrfTest {
         resource.verify(null);
         assertThat(deviceCode.isAuthorized()).isTrue();
         assertThat(deviceCode.getAcrValues()).isEqualTo("device");
-        assertThat(DeviceVerificationFlow.find(session, flowId)).isNull();
+        assertThat(records).isEmpty();
+        verify(servletResponse).addHeader(eq("Set-Cookie"), argThat(
+                value -> value.startsWith(cookie[0] + "=") && value.contains("Max-Age=0")));
     }
 
     /** The address the redirect above leads to: no code in the query string, so the form is served. */

@@ -485,20 +485,60 @@ test.describe("OAuth2 device verification endpoint", () => {
             await page.goto(bookmark.href);
             await submitXuiLogin(page, username, PASSWORD);
             const submission = await submitUserCodeForm(page, code.user_code);
-            return { code, login: new URL(submission.headers().location) };
+            return { code, login: new URL(submission.headers().location), submission };
         }
 
         test("A mapped chain resumes the submitted code after authentication", async ({ page, request }) => {
-            const { code, login } = await submitCodeFromBookmark(page, request);
+            const { code, login, submission } = await submitCodeFromBookmark(page, request);
             expect(login.searchParams.get("service")).toBe(chain);
-            expect(login.searchParams.get("goto")).not.toContain(code.user_code);
+            const returnAddress = login.searchParams.get("goto");
+            expect(returnAddress).not.toContain(code.user_code);
             await expectStillPending(request, code.device_code, "the mapped login is pending", clientId, oauthUrl, OIDC_CLIENT_SECRET);
+
+            // A second browser has the URL but no cookie binding it to this verification.
+            const copied = await request.get(returnAddress, { maxRedirects: 0 });
+            expect(copied.status()).toBe(303);
+            expect(new URL(copied.headers().location).searchParams.has("device_flow")).toBeFalsy();
+
+            const returned = page.waitForResponse(r => r.url() === returnAddress && r.request().method() === "GET");
             await submitXuiLogin(page, username, PASSWORD);
+            const confirmationForm = await returned;
+            expect(confirmationForm.status()).toBe(200);
             await expect(page.locator("#deviceUserCode")).toHaveValue(code.user_code);
             await expectStillPending(request, code.device_code, "return from login is read-only", clientId, oauthUrl, OIDC_CLIENT_SECRET);
+            const confirmed = page.waitForResponse(r => r.url() === returnAddress && r.request().method() === "POST");
             await page.locator('button[type="submit"]').click();
-            await expect(page.getByRole("heading", { name: "Done!" })).toBeVisible();
+            const responses = [submission, confirmationForm, await confirmed];
+            // On a two-node site, the test proxy identifies the upstream in this response header.
+            const nodeHeader = process.env.OPENAM_CLUSTER_NODE_HEADER;
+            if (nodeHeader) {
+                const [start, resume, finish] = await Promise.all(responses.map(r => r.headerValue(nodeHeader)));
+                expect(start).toBeTruthy();
+                expect(resume).toBeTruthy();
+                expect(resume).not.toBe(start);
+                expect(finish).toBe(start);
+            }
             await expectDeviceAcr(request, code.device_code);
+        });
+
+        test("A lost verification continuation lets the user submit a new device code", async ({ page, context, request }) => {
+            const { code } = await submitCodeFromBookmark(page, request);
+            await submitXuiLogin(page, username, PASSWORD);
+            await expect(page.locator("#deviceUserCode")).toHaveValue(code.user_code);
+            const confirmation = new URL(page.url());
+            expect(confirmation.searchParams.has("device_flow")).toBeTruthy();
+
+            // Keep the SSO and CSRF cookies while losing the pending verification.
+            await context.clearCookies({ name: /^(?:JSESSIONID|(?:__Host-)?am-device-flow-.*)$/ });
+            await page.locator('button[type="submit"]').click();
+            await expect(page).toHaveURL(url => !url.searchParams.has("device_flow"));
+            await expect(page.locator("#deviceUserCode")).toHaveValue("");
+            await expectStillPending(request, code.device_code, "the stale confirmation must leave the device pending",
+                clientId, oauthUrl, OIDC_CLIENT_SECRET);
+
+            const next = await startDeviceAuthorization(request, clientId, oauthUrl, { acr_values: "device", scope: "openid" });
+            await submitUserCodeForm(page, next.user_code);
+            await expectDeviceAcr(request, next.device_code);
         });
 
         test("A replacement session can confirm the saved code after forced mapped login", async ({ page, context, request }) => {
