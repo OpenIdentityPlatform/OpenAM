@@ -24,6 +24,8 @@ import com.sun.identity.shared.encode.CookieUtils;
 import jakarta.inject.Inject;
 import jakarta.inject.Named;
 import jakarta.servlet.http.HttpServletRequest;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -92,6 +94,7 @@ public class DeviceCodeVerificationResource extends ConsentRequiredResource {
     private final Logger logger = LoggerFactory.getLogger("OAuth2Provider");
 
     private static final String FORM = "templates/CodeVerificationForm.ftl";
+    private static final String HTTPS_POST = "device_https_post";
     private static final String THANKS_PAGE = "templates/CodeThanks.ftl";
 
     private final OAuth2Representation representation;
@@ -105,6 +108,9 @@ public class DeviceCodeVerificationResource extends ConsentRequiredResource {
     private final OAuth2Utils oAuth2Utils;
     private final CsrfProtection csrfProtection;
     private final CTSPersistentStore continuations;
+
+    // ServerResource is request-scoped. Only an advertised form or a browser-bound CTS record sets this.
+    private String sharedFormRoot;
 
     /**
      * Constructs user code verification resource for OAuth2 Device Flow
@@ -148,7 +154,21 @@ public class DeviceCodeVerificationResource extends ConsentRequiredResource {
 
         preventCaching();
 
-        // Checked once, ahead of every branch below. This advisory exists because the guard was moved inside
+        if ("1".equals(request.getQueryParameter(HTTPS_POST))
+                && request.getQueryParameter(DeviceVerificationFlow.PARAMETER) == null) {
+            // A top-level POST from HTTP to HTTPS can arrive without SameSite=Lax cookies. Repost
+            // only the two form fields from within this origin. The relay never mints a token, reads
+            // a device code or acts on a grant. The receiving POST performs the ordinary CSRF check.
+            String csrf = request.getBodyParameter("csrf");
+            String code = request.getBodyParameter(OAuth2Constants.DeviceCode.USER_CODE);
+            Reference destination = verificationAddress(request);
+            if (!fromHttpOnSameHost(destination) || StringUtils.isEmpty(code) || StringUtils.isEmpty(csrf)) {
+                throw new OAuth2RestletException(400, "bad_request", null, null);
+            }
+            return postCodeForm("?" + destination.getQuery(), code, csrf);
+        }
+
+        // Checked once, ahead of every verification branch below. This advisory exists because the guard was moved inside
         // one of those branches and its sibling left uncovered; the consent decision path avoids that shape by
         // checking first thing (AuthorizationService.authorize(request, consentGiven, saveConsent) - note that
         // its single argument sibling, which this method also calls, has no check of its own and relies on
@@ -184,13 +204,22 @@ public class DeviceCodeVerificationResource extends ConsentRequiredResource {
         if (!isPending(deviceCode) || (flow != null && !flow.deviceCodeId.equals(deviceCode.getDeviceCode()))) {
             return unknownCode(request, flow);
         }
-        if (!isLegacyAddress() && !deviceCode.getRealm().equals(realm)
-                && (flow != null || !providerSettingsFactory.advertisesVerificationAddress(deviceCode.getRealm(),
-                        publicFormAddress(getRootUrl(request)).toUri()))) {
-            return unknownCode(request, flow);
+        Reference shared = null;
+        if (!isLegacyAddress() && !deviceCode.getRealm().equals(realm)) {
+            shared = flow == null ? advertisedForm(request, deviceCode.getRealm()) : null;
+            if (shared == null) {
+                return unknownCode(request, flow);
+            }
         }
         addRequestParamsFromDeviceCode(restletRequest, deviceCode);
-        final String loginHandle = flow == null ? DeviceVerificationFlow.newHandle() : flowId;
+        if (shared != null && ("https".equalsIgnoreCase(shared.getScheme())
+                || !"https".equalsIgnoreCase(new Reference(getRootUrl(request)).getScheme()))) {
+            String root = deploymentRoot(shared);
+            if (!root.equals(getRootUrl(request))) {
+                sharedFormRoot = root;
+            }
+        }
+        final String loginHandle = flow == null ? DeviceVerificationFlow.newHandle(secureCookie(request)) : flowId;
         setLoginUrls(request, loginHandle);
 
         try {
@@ -245,7 +274,15 @@ public class DeviceCodeVerificationResource extends ConsentRequiredResource {
                     request.<String>getParameter("redirect_uri"), request.<String>getParameter("state"));
         } catch (ResourceOwnerAuthenticationRequired e) {
             if (flow == null) {
-                DeviceVerificationFlow.save(continuations, loginHandle, deviceCode, secureCookie(request),
+                Reference destination = verificationAddress(request);
+                if (fromHttpOnSameHost(destination)) {
+                    // The issuing realm was unknown when the HTTP form opened. Establish browser
+                    // binding on its HTTPS origin before following the login redirect. Only a fresh
+                    // form token crosses here, even if a direct caller supplied its session ID as csrf.
+                    destination.addQueryParameter(HTTPS_POST, "1");
+                    return postCodeForm(destination.toString(), userCode, csrfProtection.createCsrfToken(request));
+                }
+                DeviceVerificationFlow.save(continuations, loginHandle, deviceCode, sharedFormRoot, secureCookie(request),
                         ServletUtils.getResponse(getResponse()));
             }
             redirectSeeOther(e.getRedirectUri().toString());
@@ -390,13 +427,16 @@ public class DeviceCodeVerificationResource extends ConsentRequiredResource {
     }
 
     /**
-     * The public address of this deployment as the realm's Base URL Source configures it, context path
-     * included - the one the device authorization response hands out as the verification URI.
+     * The public deployment root for this request, including the context path. A shared form that
+     * the provider advertises keeps its browser origin through login and confirmation.
      *
      * @param request The OAuth2 request.
      * @return The root URL, never ending in a {@code /}.
      */
     private String getRootUrl(OAuth2Request request) {
+        if (sharedFormRoot != null) {
+            return sharedFormRoot;
+        }
         return baseURLProviderFactory.get(request.<String>getParameter(OAuth2Constants.Params.REALM))
                 .getRootURL(ServletUtils.getRequest(getRequest()));
     }
@@ -464,14 +504,23 @@ public class DeviceCodeVerificationResource extends ConsentRequiredResource {
                 // A shared hostname cannot identify the realm of a code entered on a legacy URL.
                 return getUserCodeForm(request);
             }
-            setLoginUrls(request, flowId);
-            if (code != null && StringUtils.isNotEmpty(code.getAcrValues())) {
-                getRequest().getAttributes().put(OAuth2Constants.Params.ACR_VALUES, code.getAcrValues());
-                resourceOwnerSessionValidator.requireSessionForDeviceVerification(request, code.getAcrValues(), true);
-            } else if (flow == null) {
-                resourceOwnerSessionValidator.requireSessionForDeviceForm(request, publicFormAddress(getRootUrl(request)).toUri());
+            if (flow == null) {
+                String rootUrl = getRootUrl(request);
+                Reference address = initialFormAddress(rootUrl);
+                String formRoot = deploymentRoot(address);
+                if (!formRoot.equals(rootUrl)) {
+                    sharedFormRoot = formRoot;
+                }
+                request.setLoginUrls(formRoot + "/UI/Login", () -> loginReturnAddress(address));
+                resourceOwnerSessionValidator.requireSessionForDeviceForm(request, address.toUri());
             } else {
-                resourceOwnerSessionValidator.requireSessionForDeviceVerification(request);
+                setLoginUrls(request, flowId);
+                if (StringUtils.isNotEmpty(code.getAcrValues())) {
+                    getRequest().getAttributes().put(OAuth2Constants.Params.ACR_VALUES, code.getAcrValues());
+                    resourceOwnerSessionValidator.requireSessionForDeviceVerification(request, code.getAcrValues(), true);
+                } else {
+                    resourceOwnerSessionValidator.requireSessionForDeviceVerification(request);
+                }
             }
         } catch (InvalidGrantException e) {
             return restartVerification(request);
@@ -516,14 +565,56 @@ public class DeviceCodeVerificationResource extends ConsentRequiredResource {
         return null;
     }
 
+    private boolean fromHttpOnSameHost(Reference destination) {
+        if (!"https".equalsIgnoreCase(destination.getScheme())) {
+            return false;
+        }
+        URI origin = browserOrigin();
+        return origin != null && "http".equalsIgnoreCase(origin.getScheme())
+                && destination.getHostDomain().equalsIgnoreCase(origin.getHost());
+    }
+
+    private URI browserOrigin() {
+        HttpServletRequest servlet = ServletUtils.getRequest(getRequest());
+        String header = servlet == null ? null : servlet.getHeader("Origin");
+        if (header != null) {
+            try {
+                URI origin = new URI(header);
+                if (("http".equalsIgnoreCase(origin.getScheme()) || "https".equalsIgnoreCase(origin.getScheme()))
+                        && origin.getHost() != null && origin.getRawUserInfo() == null && origin.getRawPath().isEmpty()
+                        && origin.getRawQuery() == null && origin.getRawFragment() == null) {
+                    return origin;
+                }
+            } catch (URISyntaxException ignored) {
+                // A missing or opaque Origin supplies no public address information.
+            }
+        }
+        return null;
+    }
+
+    private Representation postCodeForm(String action, String code, String csrf) {
+        Map<String, String> fields = Map.of(OAuth2Constants.DeviceCode.USER_CODE, code, "csrf", csrf);
+        TemplateRepresentation form = getTemplateFactory(getContext())
+                .getTemplateRepresentation("templates/FormPostResponse.ftl");
+        form.setDataModel(Map.of("redirectUri", action, "formValues", fields));
+        return form;
+    }
+
     private boolean secureCookie(OAuth2Request request) {
         return CookieUtils.isCookieSecure() || "https".equalsIgnoreCase(verificationAddress(request).getScheme());
     }
 
     private DeviceVerificationFlow findFlow(OAuth2Request request, String id) throws OAuth2RestletException {
-        return id == null ? null : DeviceVerificationFlow.find(continuations, id,
+        if (id == null) {
+            return null;
+        }
+        DeviceVerificationFlow flow = DeviceVerificationFlow.find(continuations, id,
                 request.getParameter(OAuth2Constants.Custom.REALM), secureCookie(request),
                 ServletUtils.getRequest(getRequest()));
+        if (flow != null) {
+            sharedFormRoot = flow.formRoot;
+        }
+        return flow;
     }
 
     private void setLoginUrls(OAuth2Request request, String handle) {
@@ -531,11 +622,19 @@ public class DeviceCodeVerificationResource extends ConsentRequiredResource {
         request.setLoginUrls(rootUrl + "/UI/Login", () -> {
             Reference address = DeviceCodeResource.defaultVerificationAddress(rootUrl,
                     request.getParameter(OAuth2Constants.Custom.REALM));
-            if (handle != null) {
-                address.addQueryParameter(DeviceVerificationFlow.PARAMETER, handle);
-            }
-            return address.toString();
+            address.addQueryParameter(DeviceVerificationFlow.PARAMETER, handle);
+            return loginReturnAddress(address);
         });
+    }
+
+    private String loginReturnAddress(Reference address) {
+        String path = address.getPath();
+        if (sharedFormRoot != null && path.startsWith("/") && !path.startsWith("//")) {
+            // The standard login page is on this same configured alias. Its servlet may see an
+            // internal HTTP origin, so give the browser a local path back to the verification page.
+            return address.getQuery() == null ? path : path + "?" + address.getQuery();
+        }
+        return address.toString();
     }
 
     /**
@@ -555,15 +654,73 @@ public class DeviceCodeVerificationResource extends ConsentRequiredResource {
      * @return The same address without its user code, or {@code null} if it carries none.
      */
     private Reference withoutUserCode(OAuth2Request request) {
-        if (getRequest().getResourceRef().getQueryAsForm().getFirst(OAuth2Constants.DeviceCode.USER_CODE) == null) {
+        Form query = getRequest().getResourceRef().getQueryAsForm();
+        if (query.getFirst(OAuth2Constants.DeviceCode.USER_CODE) == null && query.getFirst(HTTPS_POST) == null) {
             return null;
         }
-        return publicFormAddress(getRootUrl(request));
+        return initialFormAddress(getRootUrl(request));
+    }
+
+    private String deploymentRoot(Reference address) {
+        HttpServletRequest servlet = ServletUtils.getRequest(getRequest());
+        String resourcePath = servlet.getRequestURI().substring(servlet.getContextPath().length());
+        String path = address.getPath();
+        String contextPath = path.endsWith(resourcePath)
+                ? path.substring(0, path.length() - resourcePath.length()) : servlet.getContextPath();
+        return address.getHostIdentifier() + contextPath;
+    }
+
+    private Reference advertisedForm(OAuth2Request request, String realm) throws ServerException {
+        Reference canonical = publicFormAddress(getRootUrl(request));
+        Reference received = receivedFormAddress(canonical);
+        URI origin = browserOrigin();
+        if (origin != null) {
+            // The browser knows the public protocol and port even behind a TLS-terminating proxy.
+            if (!origin.getHost().equalsIgnoreCase(received.getHostDomain())
+                    && !origin.getHost().equalsIgnoreCase(canonical.getHostDomain())) {
+                return null;
+            }
+            received = new Reference(origin + received.getPath());
+            received.setQuery(canonical.getQuery());
+            if (!origin.equals(URI.create(canonical.getHostIdentifier()))) {
+                return providerSettingsFactory.advertisesVerificationAddress(realm, received.toUri()) ? received : null;
+            }
+        }
+        if (!canonical.equals(received)
+                && providerSettingsFactory.advertisesVerificationAddress(realm, received.toUri())) {
+            return received;
+        }
+        return providerSettingsFactory.advertisesVerificationAddress(realm, canonical.toUri()) ? canonical : null;
+    }
+
+    private Reference receivedFormAddress(Reference canonical) {
+        Reference received = new Reference(getRequest().getResourceRef());
+        received.setQuery(canonical.getQuery());
+        return received;
+    }
+
+    private Reference initialFormAddress(String rootUrl) {
+        Reference canonical = publicFormAddress(rootUrl);
+        Reference observed = receivedFormAddress(canonical);
+        if (!observed.equals(canonical)) {
+            if (providerSettingsFactory.isConfiguredVerificationAddress(observed.toUri())) {
+                return observed;
+            }
+            if ("http".equalsIgnoreCase(observed.getScheme())) {
+                // A TLS proxy may forward the public Host while its servlet connection uses HTTP.
+                observed.setScheme("https");
+                if (providerSettingsFactory.isConfiguredVerificationAddress(observed.toUri())) {
+                    return observed;
+                }
+            }
+        }
+        return canonical;
     }
 
     private Reference publicFormAddress(String rootUrl) {
         final Form query = getRequest().getResourceRef().getQueryAsForm();
         query.removeAll(OAuth2Constants.DeviceCode.USER_CODE);
+        query.removeAll(HTTPS_POST);
         // Both undecoded, so the path keeps the encoding the browser sent it with
         final HttpServletRequest servletRequest = ServletUtils.getRequest(getRequest());
         final String path = servletRequest.getRequestURI().substring(servletRequest.getContextPath().length());

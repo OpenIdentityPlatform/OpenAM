@@ -482,10 +482,49 @@ test.describe("OAuth2 device verification endpoint", () => {
             expect((await pollForTokens(request, code.device_code, clientId, oauthUrl, OIDC_CLIENT_SECRET)).ok()).toBeTruthy();
         });
 
-        for (const sessionRealm of ["child", "root"]) {
+        test("A legacy HTTP bookmark restores the code when only the child realm uses HTTPS", async ({ page, request }) => {
+            const secureOrigin = process.env.OPENAM_DEVICE_CHILD_HTTPS_ORIGIN;
+            test.skip(!secureOrigin, "Requires a same-host HTTPS listener and an HTTP root realm");
+            const headers = { iPlanetDirectoryPro: admin, "Accept-API-Version": "protocol=1.0,resource=1.0" };
+            const path = `${realmUrl}/realm-config/services/baseurl`;
+            const original = await request.get(path, { headers });
+            expect([200, 404]).toContain(original.status());
+            const data = { source: "FIXED_VALUE", fixedValue: secureOrigin };
+            const updated = original.ok() ? await request.put(path, { headers, data: { ...await original.json(), ...data } })
+                : await request.post(`${path}?_action=create`, { headers, data });
+            expect(updated.ok(), await updated.text()).toBeTruthy();
+            try {
+                const code = await startDeviceAuthorization(request, clientId, oauthUrl);
+                await page.goto(`${OPENAM_BASE}/oauth2/device/user`);
+                const field = page.locator("#deviceUserCode");
+                await expect(field).toBeVisible();
+                expect(new URL(page.url()).protocol).toBe("http:");
+                const submitted = await submitUserCodeForm(page, code.user_code);
+                expect(await submitted.headerValues("set-cookie")).not.toEqual(expect.arrayContaining([
+                    expect.stringMatching(/^__Host-am-device-flow-/)
+                ]));
+                await submitXuiLogin(page, username, PASSWORD);
+                await expect(field).toHaveValue(code.user_code);
+                expect(new URL(page.url()).origin).toBe(secureOrigin);
+                expect((await page.context().cookies()).some(cookie =>
+                    cookie.name.startsWith("__Host-am-device-flow-") && cookie.secure && cookie.httpOnly)).toBeTruthy();
+                await expectStillPending(request, code.device_code, "the restored code awaits confirmation",
+                    clientId, oauthUrl, OIDC_CLIENT_SECRET);
+                await page.locator('button[type="submit"]').click();
+                await expect(page.getByRole("heading", { name: "Done!" })).toBeVisible();
+                expect((await pollForTokens(request, code.device_code, clientId, oauthUrl, OIDC_CLIENT_SECRET)).ok()).toBeTruthy();
+            } finally {
+                const restored = original.ok() ? await request.put(path, { headers, data: await original.json() })
+                    : await request.delete(path, { headers });
+                expect(restored.ok(), await restored.text()).toBeTruthy();
+            }
+        });
+
+        for (const sessionRealm of ["child", "root", "signed-out"]) {
             test(`A configured shared Verification URL accepts a child code from a ${sessionRealm} session`,
                 async ({ page, request }) => {
-                    const shared = `${OPENAM_BASE}/oauth2/device/user?realm=%2F`;
+                    const sharedBase = process.env.OPENAM_DEVICE_SHARED_BASE_URL ?? OPENAM_BASE;
+                    const shared = `${sharedBase}/oauth2/device/user?realm=%2F&ui_locales=en`;
                     const provider = `${realmUrl}/realm-config/services/oauth-oidc`;
                     const headers = { iPlanetDirectoryPro: admin, "Accept-API-Version": "protocol=1.0,resource=1.0" };
                     const original = await (await request.get(provider, { headers })).json();
@@ -494,14 +533,22 @@ test.describe("OAuth2 device verification endpoint", () => {
                     try {
                         const code = await startDeviceAuthorization(request, clientId, oauthUrl);
                         expect(code.verification_uri).toBe(shared);
-                        const login = new URL(`${OPENAM_BASE}/UI/Login`);
-                        login.searchParams.set("realm", sessionRealm === "root" ? "/" : `/${realm}`);
-                        login.searchParams.set("goto", code.verification_uri);
-                        await page.goto(login.href);
-                        await submitXuiLogin(page, sessionRealm === "root" ? USERNAME : username, PASSWORD);
-                        await expect(page).toHaveURL(code.verification_uri);
+                        if (sessionRealm === "signed-out") {
+                            await page.goto(shared);
+                            await submitXuiLogin(page, USERNAME, PASSWORD);
+                        } else {
+                            const login = new URL(`${sharedBase}/UI/Login`);
+                            const landing = new URL(`${sharedBase}/isAlive.jsp`);
+                            login.searchParams.set("realm", sessionRealm === "child" ? `/${realm}` : "/");
+                            login.searchParams.set("goto", landing.pathname);
+                            await page.goto(login.href);
+                            await submitXuiLogin(page, sessionRealm === "child" ? username : USERNAME, PASSWORD);
+                            await expect(page).toHaveURL(landing.href, { timeout: 30_000 });
+                            await page.goto(shared);
+                        }
+                        await expect(page).toHaveURL(code.verification_uri, { timeout: 30_000 });
                         const submitted = await submitUserCodeForm(page, code.user_code);
-                        if (sessionRealm === "root") {
+                        if (sessionRealm !== "child") {
                             expect(submitted.status()).toBe(303);
                             expect(new URL(submitted.headers().location).searchParams.get("realm")).toBe(`/${realm}`);
                             await expectStillPending(request, code.device_code, "child login is required",

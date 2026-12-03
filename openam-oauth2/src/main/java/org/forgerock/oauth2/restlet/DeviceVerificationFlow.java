@@ -47,16 +47,19 @@ final class DeviceVerificationFlow {
 
     final String deviceCodeId;
     final String clientId;
+    final String formRoot;
     private final String storeId;
 
     private DeviceVerificationFlow(Token token) {
         storeId = token.getTokenId();
         deviceCodeId = token.getAttribute(DEVICE);
         clientId = token.getAttribute(CLIENT);
+        formRoot = token.getAttribute(CoreTokenField.STRING_FOUR);
     }
 
-    static String newHandle() {
-        return UUID.randomUUID().toString();
+    static String newHandle(boolean secure) {
+        // The cookie name must be known before CTS can be read. Older handles use the realm policy.
+        return (secure ? "s-" : "") + UUID.randomUUID();
     }
 
     // Only the browser that submitted the code has both halves of the lookup key.
@@ -68,13 +71,16 @@ final class DeviceVerificationFlow {
         return (secure ? "__Host-" : "") + "am-device-flow-" + handle;
     }
 
-    static void save(CTSPersistentStore store, String handle, DeviceCode code, boolean secure,
+    static void save(CTSPersistentStore store, String handle, DeviceCode code, String formRoot, boolean secure,
             HttpServletResponse response) throws OAuth2RestletException {
-        String secret = newHandle();
+        String secret = UUID.randomUUID().toString();
         Token token = new Token(storeId(handle, secret), TokenType.GENERIC);
         token.setAttribute(DEVICE, code.getDeviceCode());
         token.setAttribute(CLIENT, code.getClientId());
         token.setAttribute(REALM, code.getRealm());
+        if (formRoot != null) {
+            token.setAttribute(CoreTokenField.STRING_FOUR, formRoot);
+        }
         Calendar expiry = Calendar.getInstance();
         expiry.setTimeInMillis(code.getExpiryTime());
         token.setExpiryTimestamp(expiry);
@@ -91,6 +97,7 @@ final class DeviceVerificationFlow {
 
     private static void setCookie(HttpServletResponse response, String handle, String secret, boolean secure,
             long maxAge) {
+        secure = secure || handle.startsWith("s-");
         String sameSite = CookieUtils.getCookieSameSite();
         response.addHeader("Set-Cookie", cookieName(handle, secure) + "=" + secret + "; Path=/; HttpOnly; Max-Age="
                 + maxAge + (secure ? "; Secure" : "") + "; SameSite=" + (sameSite == null ? "Lax" : sameSite));
@@ -98,10 +105,11 @@ final class DeviceVerificationFlow {
 
     static DeviceVerificationFlow find(CTSPersistentStore store, String handle, String realm, boolean secure,
             HttpServletRequest request) throws OAuth2RestletException {
-        if (!HANDLE.matcher(handle).matches()) {
+        boolean secureHandle = handle.startsWith("s-");
+        if (!HANDLE.matcher(secureHandle ? handle.substring(2) : handle).matches()) {
             return null;
         }
-        String secret = CookieUtils.getCookieValueFromReq(request, cookieName(handle, secure));
+        String secret = CookieUtils.getCookieValueFromReq(request, cookieName(handle, secure || secureHandle));
         if (secret == null || !HANDLE.matcher(secret).matches()) {
             return null;
         }

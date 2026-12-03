@@ -183,6 +183,21 @@ public class ResourceOwnerSessionValidatorTest {
     }
 
     @Test
+    public void customLoginReceivesAnAbsoluteReturnUrlForASharedDeviceForm() throws Exception {
+        mockRequestRef();
+        mockSSOToken(NO_SESSION_TOKEN);
+        mockCustomLoginUrlTemplate("https://login.example.org/?goto=${goto}");
+        given(mockOAuth2Request.getDefaultLoginUrl()).willReturn("https://verify.example.org/openam/UI/Login");
+        given(mockOAuth2Request.getLoginReturnUrl()).willReturn("/openam/oauth2/device/user?realm=%2F&ui_locales=en");
+
+        URI login = expectThrows(ResourceOwnerAuthenticationRequired.class,
+                () -> resourceOwnerSessionValidator.requireSessionForDeviceVerification(mockOAuth2Request)).getRedirectUri();
+
+        assertEquals(new Reference(login).getQueryAsForm().getFirstValue("goto"),
+                "https://verify.example.org/openam/oauth2/device/user?realm=%2F&ui_locales=en");
+    }
+
+    @Test
     public void deviceFormShouldRequireLoginWithoutASession() throws Exception {
         mockRequestRef();
         mockSSOToken(NO_SESSION_TOKEN);

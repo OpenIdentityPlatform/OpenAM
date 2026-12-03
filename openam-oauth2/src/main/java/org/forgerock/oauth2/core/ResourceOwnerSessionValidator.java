@@ -445,6 +445,11 @@ public class ResourceOwnerSessionValidator {
 
         URI loginUrl;
         if (loginUrlTemplate != null) {
+            // A custom login can be hosted elsewhere. Resolve the device form's local return path
+            // against its public OpenAM login URL before passing it to the template.
+            if (request.getDefaultLoginUrl() != null && gotoUrl.startsWith("/") && !gotoUrl.startsWith("//")) {
+                gotoUrl = new URI(request.getDefaultLoginUrl()).resolve(gotoUrl).toString();
+            }
             loginUrl = buildCustomLoginUrl(loginUrlTemplate, gotoUrl, acrValues, realm, moduleName, serviceName,
                     locale, forceAuth);
         } else {

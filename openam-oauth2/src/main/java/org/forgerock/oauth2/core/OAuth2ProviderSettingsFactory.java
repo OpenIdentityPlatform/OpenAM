@@ -19,8 +19,11 @@ package org.forgerock.oauth2.core;
 
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.security.AccessController;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
@@ -37,13 +40,19 @@ import org.forgerock.openam.oauth2.resources.ResourceSetStoreFactory;
 import org.forgerock.openam.sm.ServiceConfigManagerFactory;
 import org.forgerock.openam.utils.OpenAMSettings;
 import org.forgerock.openam.utils.OpenAMSettingsImpl;
+import org.forgerock.openam.utils.RealmUtils;
 import org.forgerock.openam.utils.StringUtils;
 import org.forgerock.services.context.Context;
 import org.forgerock.util.Reject;
 import org.restlet.data.Reference;
 
+import com.iplanet.sso.SSOException;
+import com.sun.identity.security.AdminTokenAction;
+import com.sun.identity.shared.datastruct.CollectionHelper;
 import com.sun.identity.shared.debug.Debug;
 import com.sun.identity.sm.DNMapper;
+import com.sun.identity.sm.SMSException;
+import com.sun.identity.sm.ServiceConfig;
 import com.sun.identity.sm.ServiceConfigManager;
 import com.sun.identity.sm.ServiceListener;
 
@@ -60,6 +69,8 @@ public class OAuth2ProviderSettingsFactory implements ServiceListener {
 
     private final Debug logger = Debug.getInstance("OAuth2Provider");
     private final Map<String, OAuth2ProviderSettings> providerSettingsMap = new HashMap<>();
+    private Set<URI> absoluteVerificationAddresses;
+    private boolean listening;
     private final ResourceSetStoreFactory resourceSetStoreFactory;
     private final OAuth2RealmResolver realmResolver;
     private final ServiceConfigManagerFactory serviceConfigManagerFactory;
@@ -86,7 +97,8 @@ public class OAuth2ProviderSettingsFactory implements ServiceListener {
             final ServiceConfigManager serviceConfigManager =
                     serviceConfigManagerFactory.create(OAuth2Constants.OAuth2ProviderService.NAME,
                             OAuth2Constants.OAuth2ProviderService.VERSION);
-            if (serviceConfigManager.addListener(this) == null) {
+            listening = serviceConfigManager.addListener(this) != null;
+            if (!listening) {
                 logger.error("Could not add listener to ServiceConfigManager instance. OAuth2 provider service " +
                         "removals will not be dynamically updated");
             }
@@ -107,6 +119,52 @@ public class OAuth2ProviderSettingsFactory implements ServiceListener {
         return getRealmOAuth2ProviderSettings(realm);
     }
 
+    /** A signed-out visitor has no session or device code to identify the provider advertising an alias. */
+    public synchronized boolean isConfiguredVerificationAddress(URI address) {
+        if (absoluteVerificationAddresses != null) {
+            return absoluteVerificationAddresses.contains(normalizeVerificationAddress(address));
+        }
+        Set<URI> addresses = new HashSet<>();
+        try {
+            ServiceConfigManager manager = serviceConfigManagerFactory.create(OAuth2Constants.OAuth2ProviderService.NAME,
+                    OAuth2Constants.OAuth2ProviderService.VERSION);
+            for (String realm : RealmUtils.getRealmNames(AccessController.doPrivileged(AdminTokenAction.getInstance()))) {
+                ServiceConfig config = manager.getOrganizationConfig(realm, null);
+                if (config == null || !config.exists()) {
+                    continue;
+                }
+                String value = CollectionHelper.getMapAttr(config.getAttributes(),
+                        OAuth2Constants.OAuth2ProviderService.DEVICE_VERIFICATION_URL);
+                if (StringUtils.isNotBlank(value)) {
+                    try {
+                        URI uri = new URI(value);
+                        if (uri.getHost() != null && uri.getRawUserInfo() == null && uri.isAbsolute()) {
+                            addresses.add(normalizeVerificationAddress(uri));
+                        }
+                    } catch (URISyntaxException ignored) {
+                        // A malformed configured URL cannot identify a public form.
+                    }
+                }
+            }
+        } catch (SMSException | SSOException e) {
+            logger.warning("Unable to read configured device verification addresses", e);
+            return false;
+        }
+        if (listening) {
+            absoluteVerificationAddresses = addresses;
+        }
+        return addresses.contains(normalizeVerificationAddress(address));
+    }
+
+    private static URI normalizeVerificationAddress(URI address) {
+        Reference target = new Reference(address);
+        target.setFragment(null);
+        if (target.hasQuery()) {
+            target.setQuery(target.getQueryAsForm().getQueryString());
+        }
+        return target.normalize().toUri();
+    }
+
     /** Whether this realm explicitly advertises the address used to open the device form. */
     public boolean advertisesVerificationAddress(String realm, URI address) throws ServerException {
         try {
@@ -118,11 +176,7 @@ public class OAuth2ProviderSettingsFactory implements ServiceListener {
             if (!advertised.isAbsolute() && !configured.startsWith("/")) {
                 return false;
             }
-            Reference target = new Reference(address.resolve(advertised));
-            target.setFragment(null);
-            if (target.hasQuery()) {
-                target.setQuery(target.getQueryAsForm().getQueryString());
-            }
+            Reference target = new Reference(normalizeVerificationAddress(address.resolve(advertised)));
             // The browser upgrades a same-host HTTP bookmark to the public HTTPS port before code entry.
             Reference form = new Reference(address).normalize();
             if ("http".equalsIgnoreCase(target.getScheme()) && "https".equalsIgnoreCase(form.getScheme())) {
@@ -189,23 +243,26 @@ public class OAuth2ProviderSettingsFactory implements ServiceListener {
     }
 
     @Override
-    public void schemaChanged(String serviceName, String version) {
-
+    public synchronized void schemaChanged(String serviceName, String version) {
+        absoluteVerificationAddresses = null;
     }
 
     @Override
-    public void globalConfigChanged(String serviceName, String version, String groupName,
+    public synchronized void globalConfigChanged(String serviceName, String version, String groupName,
                                     String serviceComponent, int type) {
-
+        absoluteVerificationAddresses = null;
     }
 
     @Override
-    public void organizationConfigChanged(String serviceName, String version, String orgName, String groupName,
+    public synchronized void organizationConfigChanged(String serviceName, String version, String orgName, String groupName,
             String serviceComponent, int type) {
+        absoluteVerificationAddresses = null;
         if (type == ServiceListener.REMOVED) {
             String realm = DNMapper.orgNameToRealmName(orgName);
             logger.message("Removing OAuth2 provider for realm {}", realm);
-            providerSettingsMap.remove(realm);
+            synchronized (providerSettingsMap) {
+                providerSettingsMap.remove(realm);
+            }
         }
     }
 }
