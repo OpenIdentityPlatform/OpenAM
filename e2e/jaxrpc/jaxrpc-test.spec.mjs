@@ -75,8 +75,10 @@ async function soapResult(page, response, responseName) {
       XPathResult.FIRST_ORDERED_NODE_TYPE,
       null,
     ).singleNodeValue;
+    // The legacy SOAP client looks up this attribute by its literal qualified name.
+    const type = result?.getAttributeNode("xsi:type");
     return result && {
-      type: result.getAttributeNS("http://www.w3.org/2001/XMLSchema-instance", "type"),
+      type: type?.namespaceURI === "http://www.w3.org/2001/XMLSchema-instance" ? type.value : null,
       text: result.textContent,
     };
   }, responseName);
@@ -103,10 +105,16 @@ test("SMSObjectIF.getRootSuffix returns the configured root DN", async ({ reques
   });
 });
 
-test("SMSObjectIF.read returns a hashMap for the services entry", async ({ request, page }) => {
+// Playwright traces include the login headers and the SOAP payload containing the token.
+const testWithoutTrace = test.extend({ trace: "off" });
+
+testWithoutTrace("SMSObjectIF.read returns a hashMap for the services entry", async ({ request, page }) => {
   const rootSuffix = configuredRootSuffix();
-  const token = await getAdminToken(request);
-  expect(token, "Administrator authentication must return an SSO token").toBeTruthy();
+  const token = await getAdminToken(request).catch(() => {
+    throw new Error("Administrator authentication request failed");
+  });
+  expect(typeof token === "string" && token.length > 0,
+    "Administrator authentication must return an SSO token").toBe(true);
 
   const template = await readFixture("read__ok.request.xml", "utf8");
   const payload = template
@@ -114,10 +122,13 @@ test("SMSObjectIF.read returns a hashMap for the services entry", async ({ reque
       opening + escapeXmlText(token) + closing)
     .replace(/(<String_2\b[^>]*>)arg2(<\/String_2>)/, (_, opening, closing) =>
       opening + escapeXmlText(`ou=services,${rootSuffix}`) + closing);
-  const response = await postSoap(request, SMS_ENDPOINT, payload);
+  const response = await postSoap(request, SMS_ENDPOINT, payload).catch(() => {
+    throw new Error("Authenticated SMSObjectIF.read request failed");
+  });
 
   expect(response.status()).toBe(200);
-  expect(await soapResult(page, response, "readResponse")).toMatchObject({ type: "ns1:hashMap" });
+  const result = await soapResult(page, response, "readResponse");
+  expect(result?.type === "ns1:hashMap", "Expected an ns1:hashMap in readResponse").toBe(true);
 });
 
 test("AssertionManagerServlet rejects an untrusted caller", async ({ request }) => {
@@ -126,6 +137,7 @@ test("AssertionManagerServlet rejects an untrusted caller", async ({ request }) 
   const response = await postSoap(request, "/AssertionManagerServlet/AssertionManagerIF", payload);
 
   expect(response.status()).toBe(403);
+  expect(await response.text()).toContain("Received Request from an untrusted site.");
 });
 
 test("IdentityServices publishes a document/literal WSDL", async ({ request, page }) => {
@@ -153,14 +165,18 @@ test("IdentityServices publishes a document/literal WSDL", async ({ request, pag
     }
 
     const bindings = childrenNamed(root, wsdlNamespace, "binding").flatMap((binding) =>
-      childrenNamed(binding, soapNamespace, "binding").map((soapBinding) => ({
-        style: soapBinding.getAttribute("style"),
-        operations: childrenNamed(binding, wsdlNamespace, "operation").map((operation) => ({
-          name: operation.getAttribute("name"),
-          input: bodyUses(operation, "input"),
-          output: bodyUses(operation, "output"),
-        })),
-      })),
+      childrenNamed(binding, soapNamespace, "binding").map((soapBinding) => {
+        const style = soapBinding.getAttribute("style") ?? "document";
+        return {
+          style,
+          operations: childrenNamed(binding, wsdlNamespace, "operation").map((operation) => ({
+            name: operation.getAttribute("name"),
+            style: childrenNamed(operation, soapNamespace, "operation")[0]?.getAttribute("style") ?? style,
+            input: bodyUses(operation, "input"),
+            output: bodyUses(operation, "output"),
+          })),
+        };
+      }),
     );
     return {
       name: root.getAttribute("name"),
@@ -174,7 +190,8 @@ test("IdentityServices publishes a document/literal WSDL", async ({ request, pag
   for (const binding of wsdl.bindings) {
     expect(binding.style).toBe("document");
     expect(binding.operations.length).toBeGreaterThan(0);
-    for (const { name, input, output } of binding.operations) {
+    for (const { name, style, input, output } of binding.operations) {
+      expect(style, `${name} SOAP operation style`).toBe("document");
       expect(input, `${name} input SOAP body`).toEqual([["literal"]]);
       expect(output, `${name} output SOAP body`).toEqual([["literal"]]);
     }
