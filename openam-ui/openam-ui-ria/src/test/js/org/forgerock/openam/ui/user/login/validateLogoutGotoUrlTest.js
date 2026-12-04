@@ -25,22 +25,85 @@ define([
     const SCRIPT_URL = `${"javascript"}:alert(document.domain)`;
 
     describe("XUI logout route", () => {
-        it("passes the encoded destination to the validator", (done) => {
-            const encoded = encodeURIComponent("https://app.example.com/search?q=a+b&path=%2F#results");
-            const validate = sinon.stub().returns($.Deferred().promise());
+        const encoded = encodeURIComponent("https://app.example.com/search?q=a+b&path=%2F#results");
+        let originalUrl;
+        let validate;
+        let router;
+        let sendEvent;
+        let runLogout;
+
+        beforeEach((done) => {
+            originalUrl = window.location.href;
+            validate = sinon.stub().returns($.Deferred().promise());
+            sendEvent = sinon.stub();
 
             new Squire()
-                .mock("org/forgerock/commons/ui/common/main/Router", {})
-                .mock("org/forgerock/commons/ui/common/main/EventManager", {})
+                .mock("org/forgerock/commons/ui/common/main/Configuration", {})
+                .mock("org/forgerock/commons/ui/common/main/EventManager", { sendEvent })
                 .mock("org/forgerock/openam/ui/user/login/validateLogoutGotoUrl", { "default": validate })
-                .require(["config/process/AMConfig", "org/forgerock/openam/ui/common/util/Constants"],
-                    (processes, Constants) => {
-                        const logout = processes.find((process) => process.startEvent === Constants.EVENT_LOGOUT);
-                        logout.processDescription({ args: [`&goto=${encoded}`] }, {}, {}, {}, { stop: sinon.stub() });
-
-                        expect(validate).to.have.been.calledWithExactly(encoded);
+                .require(["config/process/AMConfig", "config/routes/CommonRoutesConfig",
+                    "org/forgerock/commons/ui/common/main/Router"], (processes, routes, Router) => {
+                        router = Router;
+                        const logout = processes.find((process) => process.startEvent === routes.logout.event);
+                        runLogout = (session = {}) => {
+                            const args = router.extractParameters(routes.logout, router.getURIFragment());
+                            logout.processDescription({ args }, router, {}, session, { stop: sinon.stub() },
+                                { sessionRemoveInfo: sinon.stub() }, { "default": { dispatch: sinon.stub() } });
+                        };
                         done();
                     });
+        });
+
+        afterEach(() => {
+            window.history.replaceState(null, "", originalUrl);
+        });
+
+        it("passes the query destination to the validator for a legacy logout", () => {
+            window.history.replaceState(null, "", `?realm=%2Fstaff&goto=${encoded}&locale=fr#logout/goto`);
+            expect(router.convertCurrentUrlToJSON().params).to.include({ realm: "/staff", locale: "fr" });
+            runLogout();
+            expect(validate).to.have.been.calledOnce;
+            expect(validate).to.have.been.calledWithExactly(encoded);
+        });
+
+        it("shows the logged-out view with the query locale when validation rejects the destination", () => {
+            window.history.replaceState(null, "", `?locale=fr&goto=${encoded}#logout/goto`);
+            const locale = router.convertCurrentUrlToJSON().params.locale;
+            const loggedOut = { view: "RESTLogoutView" };
+            router.configuration = { routes: { loggedOut } };
+            validate.returns($.Deferred().resolve(undefined).promise());
+
+            const finished = $.Deferred();
+            runLogout({ logout: (success) => {
+                success({});
+                finished.resolve();
+            } });
+
+            return finished.then(() => {
+                expect(locale).to.equal("fr");
+                expect(validate).to.have.been.calledOnce;
+                expect(sendEvent.lastCall.args[1].route).to.equal(loggedOut);
+            });
+        });
+
+        it("preserves the startup locale and the destination from a logout form", () => {
+            window.history.replaceState(null, "", `?locale=fr#logout/goto=${encoded}`);
+            expect(router.convertCurrentUrlToJSON().params.locale).to.equal("fr");
+            runLogout();
+            expect(validate).to.have.been.calledWithExactly(encoded);
+        });
+
+        it("prefers an explicit fragment destination to the query", () => {
+            window.history.replaceState(null, "", `?goto=other#logout/&goto=${encoded}`);
+            runLogout();
+            expect(validate).to.have.been.calledOnce;
+            expect(validate).to.have.been.calledWithExactly(encoded);
+        });
+
+        it("ignores a previous login destination when signing out from the XUI menu", () => {
+            window.history.replaceState(null, "", `?goto=${encoded}#logout/`);
+            runLogout();
+            expect(validate).to.have.been.calledWithExactly(undefined);
         });
     });
 

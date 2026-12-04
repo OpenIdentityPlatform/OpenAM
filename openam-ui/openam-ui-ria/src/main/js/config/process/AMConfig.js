@@ -37,14 +37,22 @@ define([
             "store/index"
         ],
         processDescription (event, router, conf, sessionManager, SessionValidator, creators, store) {
-            var argsURLFragment = event ? (event.args ? event.args[0] : "") : "",
-                urlParams = query.parseParameters(argsURLFragment);
+            const fragment = event && event.args && event.args[0];
+            let goto = query.parseParameters(fragment).goto;
+            if (fragment === "goto") {
+                // Only the legacy logout redirect asks for the query destination. The XUI menu
+                // uses a bare #logout/, which may still have the query from a previous login.
+                const destination = new URLSearchParams(window.location.search).get("goto");
+                if (destination !== null) {
+                    goto = encodeURIComponent(destination);
+                }
+            }
 
             SessionValidator.stop();
 
             // The goto of the route is whatever the link put there, so it is judged before it is followed, and
             // before the logout, since only a live session can ask the server about the realm's goto URL list.
-            validateLogoutGotoUrl.default(urlParams.goto).then((gotoURL) => {
+            validateLogoutGotoUrl.default(goto).then((gotoURL) => {
                 sessionManager.logout(function (response) {
                     store.default.dispatch(creators.sessionRemoveInfo());
                     EventManager.sendEvent(Constants.EVENT_AUTHENTICATION_DATA_CHANGED, { anonymousMode: true });

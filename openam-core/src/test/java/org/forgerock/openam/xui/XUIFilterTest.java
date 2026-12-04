@@ -137,10 +137,12 @@ public class XUIFilterTest {
     }
 
     @Test
-    public void logoutPassesEncodedGotoToXUIRoute() throws Exception {
-        String destination = "https://app.example.com/search?q=a+b&path=%2F#results";
-        String encoded = "https%3A%2F%2Fapp.example.com%2Fsearch%3Fq%3Da%2Bb%26path%3D%252F%23results";
-        String query = "realm=%2Fstaff&goto=" + encoded;
+    public void logoutPreservesLongGotoAndStartupParametersInQuery() throws Exception {
+        String state = "a".repeat(4300);
+        String destination = "https://app.example.com/search?q=a+b&path=%2F&state=" + state + "#results";
+        String encoded = "https%3A%2F%2Fapp.example.com%2Fsearch%3Fq%3Da%2Bb%26path%3D%252F%26state%3D"
+                + state + "%23results";
+        String query = "realm=%2Fstaff&goto=" + encoded + "&locale=fr";
         HttpServletRequest request = mock(HttpServletRequest.class);
         HttpServletResponse response = mock(HttpServletResponse.class);
         when(request.getRequestURI()).thenReturn("/UI/Logout");
@@ -149,7 +151,21 @@ public class XUIFilterTest {
 
         filter.doFilter(request, response, mock(FilterChain.class));
 
-        verify(response).sendRedirect(CONTEXT + "/XUI?" + query + "#logout/&goto=" + encoded);
+        verify(response).sendRedirect(CONTEXT + "/XUI?" + query + "#logout/goto");
+    }
+
+    @Test
+    public void logoutPreservesFormGotoAndQueryLocale() throws Exception {
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        HttpServletResponse response = mock(HttpServletResponse.class);
+        when(request.getMethod()).thenReturn("POST");
+        when(request.getRequestURI()).thenReturn("/UI/Logout");
+        when(request.getQueryString()).thenReturn("locale=fr");
+        when(request.getParameter("goto")).thenReturn("/app/");
+
+        filter.doFilter(request, response, mock(FilterChain.class));
+
+        verify(response).sendRedirect(CONTEXT + "/XUI?locale=fr#logout/goto=%2Fapp%2F");
     }
 
     @Test
