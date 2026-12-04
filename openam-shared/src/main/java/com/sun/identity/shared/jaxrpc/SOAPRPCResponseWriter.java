@@ -43,8 +43,8 @@ public final class SOAPRPCResponseWriter {
     static final String RESPONSE_NAMESPACE = " xmlns:ans1=\"http://isp.com/wsdl\"";
     static final String BODY_END = "</env:Body></env:Envelope>";
 
-    private static final String INTERNAL_NAMESPACE =
-            " xmlns:ns1=\"http://java.sun.com/jax-rpc-ri/internal\"";
+    private static final String INTERNAL_URI = "http://java.sun.com/jax-rpc-ri/internal";
+    private static final String INTERNAL_NAMESPACE = " xmlns:ns1=\"" + INTERNAL_URI + "\"";
     private static final String ENVELOPE_WITHOUT_NS1 =
             SOAPClient.ENVELOPE.replace(INTERNAL_NAMESPACE, "");
 
@@ -141,8 +141,14 @@ public final class SOAPRPCResponseWriter {
      */
     static void appendNestedValue(StringBuilder xml, String name, Object value)
             throws SOAPRPCEncodingException {
+        appendNestedValue(xml, name, value, SOAPClient.ENVELOPE);
+    }
+
+    static void appendNestedValue(StringBuilder xml, String name, Object value, String envelope)
+            throws SOAPRPCEncodingException {
+        String prefix = envelope.contains(INTERNAL_NAMESPACE) ? "ns1:" : "ans2:";
         Set<Object> active = Collections.newSetFromMap(new IdentityHashMap<>());
-        Container root = appendValue(xml, name, value, active);
+        Container root = appendValue(xml, name, value, active, prefix);
         if (root == null) {
             return;
         }
@@ -155,7 +161,7 @@ public final class SOAPRPCResponseWriter {
                 xml.append("</").append(current.name).append('>');
                 active.remove(containers.pop().value);
             } else {
-                Container child = current.appendNextPart(xml, active);
+                Container child = current.appendNextPart(xml, active, prefix);
                 if (child != null) {
                     containers.push(child);
                 }
@@ -163,8 +169,8 @@ public final class SOAPRPCResponseWriter {
         }
     }
 
-    private static Container appendValue(StringBuilder xml, String name, Object value, Set<Object> active)
-            throws SOAPRPCEncodingException {
+    private static Container appendValue(StringBuilder xml, String name, Object value, Set<Object> active,
+            String prefix) throws SOAPRPCEncodingException {
         if (value == null) {
             appendNil(xml, name, "xsd:anyType");
         } else if (value instanceof String) {
@@ -178,15 +184,15 @@ public final class SOAPRPCResponseWriter {
         } else if (value instanceof Date) {
             appendScalar(xml, name, "enc:dateTime", formatDate((Date) value));
         } else if (value instanceof Map || value instanceof Set || value instanceof List) {
-            return openContainer(xml, name, value, active);
+            return openContainer(xml, name, value, active, prefix);
         } else {
             throw unsupportedValue(value);
         }
         return null;
     }
 
-    private static Container openContainer(StringBuilder xml, String name, Object value, Set<Object> active)
-            throws SOAPRPCEncodingException {
+    private static Container openContainer(StringBuilder xml, String name, Object value, Set<Object> active,
+            String prefix) throws SOAPRPCEncodingException {
         if (!active.add(value)) {
             throw new SOAPRPCEncodingException("Cyclic SOAP-RPC collection value");
         }
@@ -200,19 +206,27 @@ public final class SOAPRPCResponseWriter {
                 // Some maps hash entry values while building their entry set.
                 throw new SOAPRPCEncodingException("Stack overflow while taking SOAP-RPC map entry snapshot");
             }
-            type = value instanceof TreeMap ? "ns1:treeMap" : "ns1:hashMap";
-            itemType = "ns1:mapEntry";
+            type = value instanceof TreeMap ? "treeMap" : "hashMap";
+            itemType = prefix + "mapEntry";
         } else {
             Collection<?> values = (Collection<?>) value;
             items = values.toArray();
             type = sequenceType(values);
             itemType = "xsd:anyType";
         }
-        if (openArray(xml, name, type, itemType, items.length)) {
-            return new Container(name, value, items);
+        xml.append('<').append(name);
+        if (active.size() == 1 && "ans2:".equals(prefix)) {
+            xml.append(" xmlns:ans2=\"").append(INTERNAL_URI).append('"');
         }
-        active.remove(value);
-        return null;
+        xml.append(" xsi:type=\"").append(prefix).append(type)
+                .append("\" enc:arrayType=\"").append(itemType).append('[').append(items.length).append("]\"");
+        if (items.length == 0) {
+            xml.append("/>");
+            active.remove(value);
+            return null;
+        }
+        xml.append('>');
+        return new Container(name, value, items);
     }
 
     private enum MapEntryPart {
@@ -232,19 +246,20 @@ public final class SOAPRPCResponseWriter {
             this.items = items;
         }
 
-        private Container appendNextPart(StringBuilder xml, Set<Object> active) throws SOAPRPCEncodingException {
+        private Container appendNextPart(StringBuilder xml, Set<Object> active, String prefix)
+                throws SOAPRPCEncodingException {
             if (!(value instanceof Map)) {
-                return appendValue(xml, "item", items[index++], active);
+                return appendValue(xml, "item", items[index++], active, prefix);
             }
             Map.Entry<?, ?> entry = (Map.Entry<?, ?>) items[index];
             switch (part) {
                 case KEY:
-                    xml.append("<item xsi:type=\"ns1:mapEntry\">");
+                    xml.append("<item xsi:type=\"").append(prefix).append("mapEntry\">");
                     part = MapEntryPart.VALUE;
-                    return appendValue(xml, "key", entry.getKey(), active);
+                    return appendValue(xml, "key", entry.getKey(), active, prefix);
                 case VALUE:
                     part = MapEntryPart.END;
-                    return appendValue(xml, "value", entry.getValue(), active);
+                    return appendValue(xml, "value", entry.getValue(), active, prefix);
                 default:
                     xml.append("</item>");
                     part = MapEntryPart.KEY;
@@ -256,29 +271,18 @@ public final class SOAPRPCResponseWriter {
 
     private static String sequenceType(Collection<?> values) {
         if (values instanceof TreeSet) {
-            return "ns1:treeSet";
+            return "treeSet";
         }
         if (values instanceof Set) {
-            return "ns1:hashSet";
+            return "hashSet";
         }
         if (values instanceof LinkedList) {
-            return "ns1:linkedList";
+            return "linkedList";
         }
         if (values instanceof Vector) {
-            return "ns1:vector";
+            return "vector";
         }
-        return "ns1:arrayList";
-    }
-
-    private static boolean openArray(StringBuilder xml, String name, String type, String itemType, int count) {
-        xml.append('<').append(name).append(" xsi:type=\"").append(type)
-                .append("\" enc:arrayType=\"").append(itemType).append('[').append(count).append("]\"");
-        if (count == 0) {
-            xml.append("/>");
-            return false;
-        }
-        xml.append('>');
-        return true;
+        return "arrayList";
     }
 
     private static void appendScalar(StringBuilder xml, String name, String type, String text) {

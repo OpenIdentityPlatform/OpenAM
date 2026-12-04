@@ -61,7 +61,7 @@ public class CoreGoldenCasesTest {
     public void catalogueSizesMatchTheInterfaces() {
         // ok + fault + NoArg + edges
         assertThat(CoreGoldenCases.forInterface(SMSObjectIF.class)).hasSize(20 + 25 + 1 + 37);
-        assertThat(CoreGoldenCases.forInterface(DirectoryManagerIF.class)).hasSize(76 + 128 + 1 + 4);
+        assertThat(CoreGoldenCases.forInterface(DirectoryManagerIF.class)).hasSize(76 + 128 + 1 + 5);
         assertThat(CoreGoldenCases.forInterface(EntityObjectIF.class)).hasSize(5 + 10);
     }
 
@@ -89,8 +89,9 @@ public class CoreGoldenCasesTest {
                         .contains(c.thrown().getClass());
             }
         }
-        // 25 + 128 + 10 declared, the 2 NoArg cases and the 2 null-argument edges
-        assertThat(faults).isEqualTo(25 + 128 + 10 + 2 + 2);
+        // 25 + 128 + 10 declared, the 2 NoArg cases, the 2 null-argument edges and the edge
+        // without message arguments
+        assertThat(faults).isEqualTo(25 + 128 + 10 + 2 + 2 + 1);
     }
 
     @Test

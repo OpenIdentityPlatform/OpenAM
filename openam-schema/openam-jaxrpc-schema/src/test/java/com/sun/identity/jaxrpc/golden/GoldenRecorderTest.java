@@ -143,7 +143,7 @@ public class GoldenRecorderTest {
     /**
      * @return the nearest directory, from the module directory up, that holds the core test resources.
      */
-    private static Path repositoryRoot() {
+    static Path repositoryRoot() {
         Path start = Paths.get(System.getProperty("basedir", "")).toAbsolutePath();
         for (Path dir = start; dir != null; dir = dir.getParent()) {
             if (Files.isDirectory(dir.resolve(CORE_RESOURCES))) {
