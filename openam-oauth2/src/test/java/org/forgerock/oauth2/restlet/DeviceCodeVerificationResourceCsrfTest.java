@@ -656,24 +656,26 @@ public class DeviceCodeVerificationResourceCsrfTest {
     @DataProvider
     public Object[][] upgradedSharedForms() {
         return new Object[][] {
-            {"https://login.example.com:8443", "?realm=%2F&ui_locales=en", true, false, true},
-            {"https://other.example.com:8443", "?realm=%2F&ui_locales=en", true, false, false},
-            {"https://login.example.com:8443", "?realm=%2F&ui_locales=fr", true, false, false},
-            {"https://login.example.com:8443", "?realm=%2F&ui_locales=en", false, false, false},
-            {"https://login.example.com:8443", "?realm=%2F&ui_locales=en", true, true, false}
+            {"https://login.example.com:8443", 8443, "?realm=%2F&ui_locales=en", true, false, true},
+            {"https://login.example.com", 443, "?realm=%2F&ui_locales=en", true, false, true},
+            {"https://login.example.com", 8443, "?realm=%2F&ui_locales=en", true, false, false},
+            {"https://other.example.com:8443", 8443, "?realm=%2F&ui_locales=en", true, false, false},
+            {"https://login.example.com:8443", 8443, "?realm=%2F&ui_locales=fr", true, false, false},
+            {"https://login.example.com:8443", 8443, "?realm=%2F&ui_locales=en", false, false, false},
+            {"https://login.example.com:8443", 8443, "?realm=%2F&ui_locales=en", true, true, false}
         };
     }
 
     @Test(dataProvider = "upgradedSharedForms")
-    public void sharedHttpAliasAcceptsItsFixedHttpsDestination(String origin, String query, boolean fixed,
-            boolean httpsAliasConfigured, boolean accepted) throws Exception {
+    public void sharedHttpAliasAcceptsItsFixedHttpsDestination(String origin, int basePort, String query,
+            boolean fixed, boolean httpsAliasConfigured, boolean accepted) throws Exception {
         String path = "/openam/oauth2/device/user";
         givenARequestTo(origin + path + query);
         when(servletRequest.getHeader("Origin")).thenReturn(origin);
         when(o2request.getParameter("realm")).thenReturn("/");
         BaseURLProvider routeBase = fixed ? mock(FixedBaseURLProvider.class) : baseUrlProvider;
         when(baseURLProviderFactory.get("/")).thenReturn(routeBase);
-        when(routeBase.getRootURL(servletRequest)).thenReturn("https://login.example.com:8443/openam");
+        when(routeBase.getRootURL(servletRequest)).thenReturn("https://login.example.com:" + basePort + "/openam");
         deviceCode = newDeviceCode("/child");
         when(tokenStore.readDeviceCode(USER_CODE, o2request)).thenReturn(deviceCode);
         when(providerSettingsFactory.getRealmProviderSettings("/child")).thenReturn(providerSettings);

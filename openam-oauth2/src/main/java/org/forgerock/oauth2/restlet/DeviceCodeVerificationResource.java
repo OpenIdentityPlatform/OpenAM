@@ -685,7 +685,8 @@ public class DeviceCodeVerificationResource extends ConsentRequiredResource {
             }
             received = new Reference(origin + received.getPath());
             received.setQuery(canonical.getQuery());
-            if (!origin.equals(URI.create(canonical.getHostIdentifier()))) {
+            URI canonicalOrigin = new Reference(canonical.getHostIdentifier()).normalize().toUri();
+            if (!new Reference(origin).normalize().toUri().equals(canonicalOrigin)) {
                 return providerSettingsFactory.advertisesVerificationAddress(realm, received.toUri(), false)
                         ? received : null;
             }
