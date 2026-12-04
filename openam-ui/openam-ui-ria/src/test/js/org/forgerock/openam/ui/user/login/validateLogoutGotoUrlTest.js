@@ -26,6 +26,11 @@ define([
 
     describe("XUI logout route", () => {
         const encoded = encodeURIComponent("https://app.example.com/search?q=a+b&path=%2F#results");
+        let injector;
+        let sandbox;
+        let configuration;
+        let content;
+        let originalI18next;
         let originalUrl;
         let validate;
         let router;
@@ -33,29 +38,46 @@ define([
         let runLogout;
 
         beforeEach((done) => {
+            originalI18next = window.i18n;
             originalUrl = window.location.href;
+            sandbox = sinon.sandbox.create();
+            configuration = { globalData: { lang: "en", auth: {} }, setProperty: sinon.stub() };
             validate = sinon.stub().returns($.Deferred().promise());
             sendEvent = sinon.stub();
 
-            new Squire()
-                .mock("org/forgerock/commons/ui/common/main/Configuration", {})
-                .mock("org/forgerock/commons/ui/common/main/EventManager", { sendEvent })
+            injector = new Squire()
+                .mock("org/forgerock/commons/ui/common/main/Configuration", configuration)
+                .mock("org/forgerock/commons/ui/common/main/EventManager", {
+                    sendEvent, registerListener: sinon.stub()
+                })
+                .mock("org/forgerock/commons/ui/common/util/CookieHelper", { getCookie: sinon.stub().returns(null) })
                 .mock("org/forgerock/openam/ui/user/login/validateLogoutGotoUrl", { "default": validate })
-                .require(["config/process/AMConfig", "config/routes/CommonRoutesConfig",
-                    "org/forgerock/commons/ui/common/main/Router"], (processes, routes, Router) => {
-                        router = Router;
-                        const logout = processes.find((process) => process.startEvent === routes.logout.event);
-                        runLogout = (session = {}) => {
-                            const args = router.extractParameters(routes.logout, router.getURIFragment());
-                            logout.processDescription({ args }, router, {}, session, { stop: sinon.stub() },
-                                { sessionRemoveInfo: sinon.stub() }, { "default": { dispatch: sinon.stub() } });
-                        };
-                        done();
-                    });
+                .mock("ThemeManager", { getTheme: () => $.when({ path: "" }) });
+            injector.require([
+                "config/process/AMConfig",
+                "config/routes/CommonRoutesConfig",
+                "org/forgerock/commons/ui/common/main/Router"
+            ], (processes, routes, Router) => {
+                router = Router;
+                const logout = processes.find((process) => process.startEvent === routes.logout.event);
+                runLogout = (session = {}) => {
+                    const args = router.extractParameters(routes.logout, router.getURIFragment());
+                    logout.processDescription({ args }, router, configuration, session, { stop: sinon.stub() },
+                        { sessionRemoveInfo: sinon.stub() }, { "default": { dispatch: sinon.stub() } });
+                };
+                done();
+            }, done);
         });
 
         afterEach(() => {
             window.history.replaceState(null, "", originalUrl);
+            sandbox.restore();
+            window.i18n = originalI18next;
+            if (content) {
+                content.remove();
+                content = undefined;
+            }
+            injector.remove();
         });
 
         it("passes the query destination to the validator for a legacy logout", () => {
@@ -66,23 +88,72 @@ define([
             expect(validate).to.have.been.calledWithExactly(encoded);
         });
 
-        it("shows the logged-out view with the query locale when validation rejects the destination", () => {
+        it("renders a French logged-out heading when validation rejects the destination", () => {
             window.history.replaceState(null, "", `?locale=fr&goto=${encoded}#logout/goto`);
-            const locale = router.convertCurrentUrlToJSON().params.locale;
-            const loggedOut = { view: "RESTLogoutView" };
-            router.configuration = { routes: { loggedOut } };
             validate.returns($.Deferred().resolve(undefined).promise());
+            sendEvent.returns($.when());
+            content = $('<div id="logout-test-content"></div>').appendTo(document.body);
 
-            const finished = $.Deferred();
-            runLogout({ logout: (success) => {
-                success({});
-                finished.resolve();
-            } });
+            // i18next 1.x exports a browser global even in a separate RequireJS context.
+            window.i18n = undefined;
+            const modules = $.Deferred();
+            injector.load(["config/process/CommonConfig", "config/routes/AMRoutesConfig",
+                "config/routes/CommonRoutesConfig", "org/forgerock/commons/ui/common/util/Constants",
+                "org/forgerock/commons/ui/common/util/CookieHelper",
+                "org/forgerock/commons/ui/common/main/i18nManager", "i18next",
+                "org/forgerock/commons/ui/common/util/UIUtils",
+                "org/forgerock/openam/ui/common/util/Helpers"], modules.resolve, modules.reject);
 
-            return finished.then(() => {
-                expect(locale).to.equal("fr");
-                expect(validate).to.have.been.calledOnce;
-                expect(sendEvent.lastCall.args[1].route).to.equal(loggedOut);
+            return modules.then((processes, amRoutes, commonRoutes, constants, CookieHelper, i18nManager,
+                i18next, UIUtils) => {
+                const translations = (loggedOut) => ({ translation: { templates: { user: {
+                    RestLogoutTemplate: { loggedOut }
+                } } } });
+                const init = i18next.init;
+                sandbox.stub(i18next, "init", (options) => init.call(i18next, Object.assign({}, options, {
+                    useCookie: false,
+                    resStore: {
+                        en: translations("You are now logged out."),
+                        fr: translations("Vous êtes déconnecté.")
+                    }
+                })));
+
+                const started = $.Deferred();
+                router.configuration = { routes: Object.assign({}, commonRoutes, amRoutes) };
+                router.init = started.resolve;
+                UIUtils.configuration = { templateUrls: [], partialUrls: [] };
+                const startup = processes.find((process) => process.startEvent === constants.EVENT_APP_INITIALIZED);
+                startup.processDescription(null, router, configuration, UIUtils, CookieHelper,
+                    { getLoggedUser: (success) => success({}) }, i18nManager);
+
+                return started.then(() => {
+                    const finished = $.Deferred();
+                    runLogout({ logout: (success) => {
+                        success({});
+                        finished.resolve();
+                    } });
+                    return finished;
+                }).then(() => {
+                    expect(validate).to.have.been.calledOnce;
+                    const route = sendEvent.withArgs(constants.EVENT_CHANGE_VIEW).lastCall.args[1].route;
+                    expect(route).to.equal(amRoutes.loggedOut);
+
+                    const rendered = $.Deferred();
+                    const renderTemplate = UIUtils.renderTemplate;
+                    sandbox.stub(UIUtils, "renderTemplate", (...args) => {
+                        const result = renderTemplate(...args);
+                        result.then(rendered.resolve, rendered.reject);
+                        return result;
+                    });
+                    injector.load([route.view], (view) => {
+                        view.element = "#logout-test-content";
+                        view.noBaseTemplate = true;
+                        view.render();
+                    }, rendered.reject);
+                    return rendered;
+                }).then(() => {
+                    expect(content.find("h1").text()).to.equal("Vous êtes déconnecté.");
+                });
             });
         });
 

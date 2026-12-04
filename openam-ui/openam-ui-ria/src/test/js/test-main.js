@@ -12,7 +12,7 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  * Copyright 2015-2016 ForgeRock AS.
- * Portions copyright 2025-2026 3A Systems LLC.
+ * Portions Copyright 2025-2026 3A Systems, LLC.
  */
 
 (function () {
@@ -45,9 +45,14 @@
             "redux": "/base/target/dependencies/libs/redux-3.5.2-min",
             "sinon-chai": "/base/node_modules/sinon-chai/lib/sinon-chai",
             "sinon": "/base/target/test-classes/libs/sinon-1.15.4",
-            "squire": "/base/target/test-classes/libs/squire-0.2.0"
+            "squire": "/base/target/test-classes/libs/squire-0.2.0",
+            "spin": "/base/target/dependencies/libs/spin-2.0.1-min"
         },
         shim: {
+            "i18next": {
+                deps: ["jquery", "handlebars"],
+                exports: "i18n"
+            },
             "lodash": {
                 exports: "_"
             }
