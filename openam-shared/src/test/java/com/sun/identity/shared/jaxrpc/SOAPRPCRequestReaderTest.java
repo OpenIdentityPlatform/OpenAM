@@ -22,7 +22,11 @@ import com.sun.identity.shared.xml.XMLUtils;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedList;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import javax.xml.XMLConstants;
 import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
@@ -32,6 +36,7 @@ import org.xml.sax.XMLReader;
 public class SOAPRPCRequestReaderTest {
 
     private static final String SOAP_NS = "http://schemas.xmlsoap.org/soap/envelope/";
+    private static final String RI_NS = "http://java.sun.com/jax-rpc-ri/internal";
     private static final String OPERATION = "<m:read/>";
 
     public void decodesArgumentlessClientRequest() throws Exception {
@@ -155,7 +160,8 @@ public class SOAPRPCRequestReaderTest {
         String[] unsupported = {
             "<Arg_1 xmlns:xsd=\"urn:foreign\" i:type=\"xsd:string\"/>",
             "<Arg_1 xmlns=\"" + XMLConstants.W3C_XML_SCHEMA_NS_URI + "\" i:type=\":string\"/>",
-            "<Arg_1 xmlns:r=\"http://java.sun.com/jax-rpc-ri/internal\" i:type=\"r:hashSet\"/>",
+            "<Arg_1 xmlns:r=\"urn:foreign\" i:type=\"r:hashSet\"/>",
+            parameter("Arg_1", "r:mapEntry", ""),
             parameter("Arg_1", "xsd:long", "<m:extra/>"),
             "<Arg_1 xmlns:t=\"" + XMLConstants.W3C_XML_SCHEMA_NS_URI + "\" i:type=\"t:string\"/>"
                 + parameter("Arg_2", "t:string", "out of scope")
@@ -231,6 +237,168 @@ public class SOAPRPCRequestReaderTest {
         expectThrows(UnsupportedOperationException.class, () -> request.getPositions().remove(3));
     }
 
+    public void decodesClientCollectionsWithExactTypes() throws Exception {
+        Set<?> set = Set.of(7, " <&> ");
+        List<String> list = List.of("second", "", "first", "second");
+        Map<?, ?> map = Map.of(42, " value ", "set", set, "list", list,
+            "map", Map.of("inner", set));
+
+        SOAPRPCRequest request = decode(new SOAPClient().encodeMessage(
+            "create", new Object[] {set, null, list, map, true}));
+
+        assertThat(request.getOperation()).isEqualTo("create");
+        assertThat(request.getPositions()).containsExactly(1, 3, 4, 5);
+        assertThat(request.getArgument(1)).isExactlyInstanceOf(HashSet.class)
+            .isEqualTo(Set.of("7", " <&> "));
+        assertThat(request.getArgument(3)).isExactlyInstanceOf(LinkedList.class).isEqualTo(list);
+        assertThat(request.getArgument(4)).isExactlyInstanceOf(HashMap.class);
+        Map<?, ?> decoded = (Map<?, ?>) request.getArgument(4);
+        assertThat(decoded).hasSize(4);
+        assertThat(decoded.get("42")).isEqualTo(" value ");
+        assertThat(decoded.get("set")).isExactlyInstanceOf(HashSet.class)
+            .isEqualTo(Set.of("7", " <&> "));
+        assertThat(decoded.get("list")).isExactlyInstanceOf(LinkedList.class).isEqualTo(list);
+        assertThat(decoded.get("map")).isExactlyInstanceOf(HashMap.class);
+        assertThat(((Map<?, ?>) decoded.get("map")).get("inner"))
+            .isExactlyInstanceOf(HashSet.class).isEqualTo(Set.of("7", " <&> "));
+        assertThat(request.getArgument(5)).isEqualTo(Boolean.TRUE);
+    }
+
+    public void decodesEmptyCollectionsAndDistinguishesOmittedMapValues() throws Exception {
+        String present = parameter("item", "r:mapEntry", parameter("key", "xsd:string", "empty")
+            + parameter("value", "xsd:string", ""));
+        String overwritten = parameter("item", "r:mapEntry",
+            parameter("key", "xsd:string", "omitted") + parameter("value", "xsd:string", "old"));
+        String omitted = parameter("item", "r:mapEntry", parameter("key", "xsd:string", "omitted"));
+        SOAPRPCRequest request = decode(arguments(parameter("Arg_1", "r:hashSet", "")
+            + parameter("Arg_2", "r:linkedList", "") + parameter("Arg_3", "r:hashMap", "")
+            + parameter("Arg_4", "r:hashMap", present + overwritten + omitted)));
+
+        assertThat(request.getArgument(1)).isExactlyInstanceOf(HashSet.class).isEqualTo(Set.of());
+        assertThat(request.getArgument(2)).isExactlyInstanceOf(LinkedList.class).isEqualTo(List.of());
+        assertThat(request.getArgument(3)).isExactlyInstanceOf(HashMap.class).isEqualTo(Map.of());
+        Map<String, Object> expected = new HashMap<>();
+        expected.put("empty", "");
+        expected.put("omitted", null);
+        assertThat(request.getArgument(4)).isExactlyInstanceOf(HashMap.class).isEqualTo(expected);
+    }
+
+    public void resolvesCollectionTypesInElementNamespaceScope() throws Exception {
+        String key = "<key xmlns:t=\"" + XMLConstants.W3C_XML_SCHEMA_NS_URI
+            + "\" i:type=\"t:string\">list</key>";
+        String item = parameter("item", "t:mapEntry", key
+            + parameter("value", "t:linkedList", parameter("item", "xsd:string", "ok")));
+        Object decoded = decode(arguments("<Arg_1 xmlns:t=\"" + RI_NS
+            + "\" i:type=\"t:hashMap\">" + item + "</Arg_1>")).getArgument(1);
+
+        assertThat(decoded).isExactlyInstanceOf(HashMap.class);
+        assertThat(((Map<?, ?>) decoded).get("list")).isExactlyInstanceOf(LinkedList.class)
+            .isEqualTo(List.of("ok"));
+    }
+
+    public void appliesSetAndListSemanticsToRepeatedItems() throws Exception {
+        String items = parameter("item", "xsd:string", "second")
+            + parameter("item", "xsd:string", "first") + parameter("item", "xsd:string", "second");
+        SOAPRPCRequest request = decode(arguments(parameter("Arg_1", "r:hashSet", items)
+            + parameter("Arg_2", "r:linkedList", items)));
+
+        assertThat(request.getArgument(1)).isEqualTo(Set.of("first", "second"));
+        assertThat(request.getArgument(2)).isEqualTo(List.of("second", "first", "second"));
+    }
+
+    public void ignoresSoapEncodingArrayTypeWhenDecodingListItems() throws Exception {
+        String items = parameter("item", "xsd:string", "second")
+            + parameter("item", "xsd:string", "first");
+        Object decoded = decode(arguments("<Arg_1 xmlns:enc=\"http://schemas.xmlsoap.org/soap/encoding/\""
+            + " i:type=\"r:linkedList\" enc:arrayType=\"xsd:int[0]\">" + items + "</Arg_1>")).getArgument(1);
+
+        assertThat(decoded).isExactlyInstanceOf(LinkedList.class).isEqualTo(List.of("second", "first"));
+    }
+
+    public void rejectsNonStringItemsAndMapKeys() {
+        for (String type : List.of("r:hashSet", "r:linkedList")) {
+            assertThat(rejected(arguments(parameter("Arg_1", type,
+                parameter("item", "xsd:int", "7"))))).hasMessage("Expected xsd:string (parameter 1)");
+        }
+        String entry = parameter("item", "r:mapEntry", parameter("key", "xsd:boolean", "true"));
+        assertThat(rejected(arguments(parameter("Arg_2", "r:hashMap", entry))))
+            .hasMessage("Expected xsd:string (parameter 2)");
+    }
+
+    public void rejectsInvalidCollectionStructure() {
+        String key = parameter("key", "xsd:string", "k");
+        String value = parameter("value", "xsd:string", "v");
+        String[][] cases = {
+            {parameter("Arg_1", "r:hashSet", parameter("other", "xsd:string", "x")),
+                "Expected an item element"},
+            {parameter("Arg_1", "r:hashMap", parameter("item", "xsd:string", "x")),
+                "Expected a map entry item"},
+            {parameter("Arg_1", "r:hashMap", parameter("item", "r:mapEntry", value)),
+                "Map entry without a key"},
+            {parameter("Arg_1", "r:hashMap", parameter("item", "r:mapEntry", key + key)),
+                "Unexpected element in a map entry"},
+            {parameter("Arg_1", "r:hashMap", parameter("item", "r:mapEntry", key + value + value)),
+                "Unexpected element in a map entry"},
+            {parameter("Arg_1", "r:hashMap", parameter("item", "r:mapEntry",
+                key + parameter("value", "r:mapEntry", key))), "Unsupported xsi:type"},
+            {parameter("Arg_1", "r:linkedList", "privateMarker"),
+                "Unexpected character data inside a collection"}
+        };
+        for (String[] testCase : cases) {
+            assertThat(rejected(arguments(testCase[0]))).hasMessage(testCase[1] + " (parameter 1)");
+        }
+    }
+
+    public void rejectsInvalidNestedValueAttributes() {
+        String key = parameter("key", "xsd:string", "privateMarker");
+        String[][] cases = {
+            {"<value i:type=\"xsd:string\" href=\"#privateMarker\"/>", "href is not supported"},
+            {"<value i:type=\"xsd:string\" i:nil=\"false\"/>", "xsi:nil is not supported"},
+            {parameter("value", "xsd:long", "privateMarker"), "Unsupported xsi:type"}
+        };
+        for (String[] testCase : cases) {
+            String entry = parameter("item", "r:mapEntry", key + testCase[0]);
+            SOAPRPCDecodingException error = rejected(arguments(parameter("Arg_3", "r:hashMap", entry)));
+            assertThat(error).hasMessage(testCase[1] + " (parameter 3)");
+            assertThat(error.getCause()).isNull();
+        }
+    }
+
+    public void decodesScalarMapValues() throws Exception {
+        String integer = parameter("item", "r:mapEntry", parameter("key", "xsd:string", "number")
+            + parameter("value", "xsd:int", " +7 "));
+        String bool = parameter("item", "r:mapEntry", parameter("value", "xsd:boolean", "1")
+            + parameter("key", "xsd:string", "flag"));
+
+        assertThat(decode(arguments(parameter("Arg_1", "r:hashMap", integer + bool))).getArgument(1))
+            .isEqualTo(Map.of("number", 7, "flag", true));
+    }
+
+    public void acceptsCollectionAtDepth32() throws Exception {
+        Object decoded = decode(new SOAPClient().encodeMessage("create",
+            new Object[] {fourteenNestedMaps(Set.of())})).getArgument(1);
+        for (int level = 0; level < 14; level++) {
+            assertThat(decoded).isExactlyInstanceOf(HashMap.class);
+            decoded = ((Map<?, ?>) decoded).get("k");
+        }
+        assertThat(decoded).isExactlyInstanceOf(HashSet.class).isEqualTo(Set.of());
+    }
+
+    public void rejectsCollectionItemAtDepth33() throws Exception {
+        String xml = new SOAPClient().encodeMessage("create",
+            new Object[] {fourteenNestedMaps(Set.of("leaf"))});
+        assertThat(rejected(xml)).hasMessage("Element depth exceeds 32");
+    }
+
+    private static Object fourteenNestedMaps(Object leaf) {
+        // The argument starts at depth 4. Each map adds an item and its value.
+        Object value = leaf;
+        for (int level = 0; level < 14; level++) {
+            value = Map.of("k", value);
+        }
+        return value;
+    }
+
     private static String arguments(String contents) {
         return envelope(body("<m:read>" + contents + "</m:read>"));
     }
@@ -246,6 +414,7 @@ public class SOAPRPCRequestReaderTest {
 
     private static String envelope(String contents) {
         return "<s:Envelope xmlns:s=\"" + SOAP_NS + "\" xmlns:m=\"http://isp.com/wsdl\""
+            + " xmlns:r=\"" + RI_NS + "\""
             + " xmlns:i=\"" + XMLConstants.W3C_XML_SCHEMA_INSTANCE_NS_URI + "\""
             + " xmlns:xsd=\"" + XMLConstants.W3C_XML_SCHEMA_NS_URI + "\">"
             + contents + "</s:Envelope>";

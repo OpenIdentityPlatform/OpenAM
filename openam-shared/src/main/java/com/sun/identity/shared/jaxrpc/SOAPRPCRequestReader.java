@@ -17,7 +17,12 @@ package com.sun.identity.shared.jaxrpc;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.ArrayDeque;
+import java.util.Collection;
+import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedList;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -43,6 +48,7 @@ public final class SOAPRPCRequestReader {
     private static final String OPERATION_NS = "http://isp.com/wsdl";
     private static final String XSD_NS = XMLConstants.W3C_XML_SCHEMA_NS_URI;
     private static final String XSI_NS = XMLConstants.W3C_XML_SCHEMA_INSTANCE_NS_URI;
+    private static final String RI_NS = "http://java.sun.com/jax-rpc-ri/internal";
     private static final Pattern PARAMETER_NAME = Pattern.compile("[A-Za-z]+_([1-9][0-9]*)");
     private static final Pattern INTEGER = Pattern.compile("[+-]?[0-9]+");
     private static final String XML_SPACE = " \t\r\n";
@@ -58,7 +64,7 @@ public final class SOAPRPCRequestReader {
             throw new SOAPRPCDecodingException(e.getMessage());
         } catch (SAXException | IOException e) {
             String problem = e instanceof IOException ? "Request cannot be read" : "Request cannot be parsed";
-            throw new SOAPRPCDecodingException(handler.text == null ? problem
+            throw new SOAPRPCDecodingException(handler.values.isEmpty() ? problem
                 : problem + " (parameter " + handler.position + ")");
         }
         return handler.toRequest();
@@ -91,6 +97,57 @@ public final class SOAPRPCRequestReader {
         }
     }
 
+    private enum Kind {
+        STRING(XSD_NS, "string"),
+        INT(XSD_NS, "int"),
+        BOOLEAN(XSD_NS, "boolean"),
+        SET(RI_NS, "hashSet"),
+        LIST(RI_NS, "linkedList"),
+        MAP(RI_NS, "hashMap"),
+        ENTRY(RI_NS, "mapEntry");
+
+        private final String namespace;
+        private final String wireName;
+
+        Kind(String namespace, String wireName) {
+            this.namespace = namespace;
+            this.wireName = wireName;
+        }
+    }
+
+    private static final class Value {
+        private final String name;
+        private final Kind kind;
+        private StringBuilder text;
+        private Collection<String> items;
+        private Map<String, Object> entries;
+        private String key;
+        private Object value;
+
+        private Value(String name, Kind kind) {
+            this.name = name;
+            this.kind = kind;
+            switch (kind) {
+                case STRING:
+                case INT:
+                case BOOLEAN:
+                    text = new StringBuilder();
+                    break;
+                case SET:
+                    items = new HashSet<>();
+                    break;
+                case LIST:
+                    items = new LinkedList<>();
+                    break;
+                case MAP:
+                    entries = new HashMap<>();
+                    break;
+                case ENTRY:
+                    break;
+            }
+        }
+    }
+
     private static final class Handler extends DefaultHandler {
         private int depth;
         private boolean seenHeader;
@@ -101,8 +158,7 @@ public final class SOAPRPCRequestReader {
         private final Map<Integer, Object> arguments = new HashMap<>();
         private boolean prefixContextPushed;
         private int position;
-        private String scalar;
-        private StringBuilder text;
+        private final Deque<Value> values = new ArrayDeque<>();
 
         @Override
         public void startPrefixMapping(String prefix, String uri) {
@@ -137,7 +193,7 @@ public final class SOAPRPCRequestReader {
             } else if (!inHeader && depth == 4) {
                 startArgument(localName, attributes);
             } else if (!inHeader) {
-                throw invalidArgument("Scalar argument contains a child element");
+                startNestedValue(localName, attributes);
             }
         }
 
@@ -154,9 +210,8 @@ public final class SOAPRPCRequestReader {
 
         @Override
         public void endElement(String uri, String localName, String qName) throws SAXException {
-            if (!inHeader && depth == 4) {
-                arguments.put(position, decodeArgument());
-                text = null;
+            if (!inHeader && depth >= 4) {
+                finishValue();
             } else if (depth == 2) {
                 inHeader = false;
             }
@@ -166,9 +221,13 @@ public final class SOAPRPCRequestReader {
 
         @Override
         public void characters(char[] characters, int start, int length) throws SAXException {
-            if (text != null) {
-                text.append(characters, start, length);
+            Value active = values.peek();
+            if (active != null && active.text != null) {
+                active.text.append(characters, start, length);
             } else if (!inHeader && !StringUtils.containsOnly(new String(characters, start, length), XML_SPACE)) {
+                if (active != null) {
+                    throw invalidArgument("Unexpected character data inside a collection");
+                }
                 throw new Abort("Unexpected character data outside a scalar argument");
             }
         }
@@ -198,6 +257,12 @@ public final class SOAPRPCRequestReader {
             if (arguments.containsKey(position)) {
                 throw invalidArgument("Duplicate parameter");
             }
+            Kind kind = readKind(attributes);
+            requireValueKind(kind);
+            values.push(new Value(localName, kind));
+        }
+
+        private Kind readKind(Attributes attributes) throws Abort {
             if (attributes.getValue("", "href") != null) {
                 throw invalidArgument("href is not supported");
             }
@@ -210,24 +275,105 @@ public final class SOAPRPCRequestReader {
             }
             type = StringUtils.strip(type, XML_SPACE);
             int colon = type.indexOf(':');
-            String prefix = colon < 0 ? "" : type.substring(0, colon);
-            scalar = type.substring(colon + 1);
-            if (colon == 0 || !XSD_NS.equals(namespaces.getURI(prefix))
-                    || !("string".equals(scalar) || "int".equals(scalar) || "boolean".equals(scalar))) {
+            if (colon == 0) {
                 throw invalidArgument("Unsupported xsi:type");
             }
-            text = new StringBuilder();
+            String prefix = colon < 0 ? "" : type.substring(0, colon);
+            String namespace = namespaces.getURI(prefix);
+            String wireName = type.substring(colon + 1);
+            for (Kind kind : Kind.values()) {
+                if (kind.namespace.equals(namespace) && kind.wireName.equals(wireName)) {
+                    return kind;
+                }
+            }
+            throw invalidArgument("Unsupported xsi:type");
         }
 
-        private Object decodeArgument() throws Abort {
-            String value = text.toString();
-            switch (scalar) {
-                case "string":
-                    return value;
-                case "int":
-                    return decodeInt(StringUtils.strip(value, XML_SPACE));
-                case "boolean":
-                    switch (StringUtils.strip(value, XML_SPACE)) {
+        private void requireValueKind(Kind kind) throws Abort {
+            if (kind == Kind.ENTRY) {
+                throw invalidArgument("Unsupported xsi:type");
+            }
+        }
+
+        private void requireString(Kind kind) throws Abort {
+            if (kind != Kind.STRING) {
+                throw invalidArgument("Expected xsd:string");
+            }
+        }
+
+        private void startNestedValue(String localName, Attributes attributes) throws Abort {
+            Value parent = values.peek();
+            if (parent.text != null) {
+                throw invalidArgument("Scalar argument contains a child element");
+            }
+            Kind kind = readKind(attributes);
+            switch (parent.kind) {
+                case SET:
+                case LIST:
+                    if (!"item".equals(localName)) {
+                        throw invalidArgument("Expected an item element");
+                    }
+                    requireString(kind);
+                    break;
+                case MAP:
+                    if (!"item".equals(localName) || kind != Kind.ENTRY) {
+                        throw invalidArgument("Expected a map entry item");
+                    }
+                    break;
+                case ENTRY:
+                    if ("key".equals(localName) && parent.key == null) {
+                        requireString(kind);
+                    } else if ("value".equals(localName) && parent.value == null) {
+                        requireValueKind(kind);
+                    } else {
+                        throw invalidArgument("Unexpected element in a map entry");
+                    }
+                    break;
+                default:
+                    throw new IllegalStateException("Scalar value cannot have children");
+            }
+            values.push(new Value(localName, kind));
+        }
+
+        private void finishValue() throws Abort {
+            Value complete = values.pop();
+            Value parent = values.peek();
+            if (parent == null) {
+                arguments.put(position, decodeValue(complete));
+                return;
+            }
+
+            switch (parent.kind) {
+                case SET:
+                case LIST:
+                    parent.items.add(complete.text.toString());
+                    break;
+                case MAP:
+                    if (complete.key == null) {
+                        throw invalidArgument("Map entry without a key");
+                    }
+                    parent.entries.put(complete.key, complete.value);
+                    break;
+                case ENTRY:
+                    if ("key".equals(complete.name)) {
+                        parent.key = complete.text.toString();
+                    } else {
+                        parent.value = decodeValue(complete);
+                    }
+                    break;
+                default:
+                    throw new IllegalStateException("Scalar value cannot have children");
+            }
+        }
+
+        private Object decodeValue(Value value) throws Abort {
+            switch (value.kind) {
+                case STRING:
+                    return value.text.toString();
+                case INT:
+                    return decodeInt(StringUtils.strip(value.text.toString(), XML_SPACE));
+                case BOOLEAN:
+                    switch (StringUtils.strip(value.text.toString(), XML_SPACE)) {
                         case "true":
                         case "1":
                             return Boolean.TRUE;
@@ -237,8 +383,13 @@ public final class SOAPRPCRequestReader {
                         default:
                             throw invalidArgument("Invalid xsd:boolean value");
                     }
+                case SET:
+                case LIST:
+                    return value.items;
+                case MAP:
+                    return value.entries;
                 default:
-                    throw invalidArgument("Unsupported xsi:type");
+                    throw new IllegalStateException("Map entry must be added to a map");
             }
         }
 
