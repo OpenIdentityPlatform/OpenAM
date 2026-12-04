@@ -19,6 +19,7 @@ package org.forgerock.oauth2.restlet;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
@@ -62,6 +63,7 @@ import org.forgerock.openam.oauth2.OAuth2Utils;
 import org.forgerock.openam.rest.jakarta.servlet.internal.ServletCall;
 import org.forgerock.openam.services.baseurl.BaseURLProvider;
 import org.forgerock.openam.services.baseurl.BaseURLProviderFactory;
+import org.forgerock.openam.services.baseurl.FixedBaseURLProvider;
 import org.forgerock.openam.xui.XUIState;
 import org.mockito.ArgumentCaptor;
 import org.restlet.Context;
@@ -149,7 +151,7 @@ public class DeviceCodeVerificationResourceCsrfTest {
         providerSettings = mock(OAuth2ProviderSettings.class);
         providerSettingsFactory = mock(OAuth2ProviderSettingsFactory.class);
         when(providerSettingsFactory.get(o2request)).thenReturn(providerSettings);
-        when(providerSettingsFactory.advertisesVerificationAddress(anyString(), any(URI.class))).thenCallRealMethod();
+        when(providerSettingsFactory.advertisesVerificationAddress(anyString(), any(URI.class), anyBoolean())).thenCallRealMethod();
 
         clientRegistration = mock(ClientRegistration.class);
         ClientRegistrationStore clientRegistrationStore = mock(ClientRegistrationStore.class);
@@ -530,7 +532,7 @@ public class DeviceCodeVerificationResourceCsrfTest {
         givenARequestTo(ENDPOINT + "?realm=%2Fchild");
         URI login = URI.create("https://login.example.com/");
         doThrow(new ResourceOwnerAuthenticationRequired(login)).when(resourceOwnerSessionValidator)
-                .requireSessionForDeviceForm(eq(o2request), any(URI.class));
+                .requireSessionForDeviceForm(eq(o2request), any(URI.class), anyBoolean());
 
         assertThat(resource.userCodeForm()).isNull();
         assertThat(response.getStatus().getCode()).isEqualTo(303);
@@ -552,7 +554,7 @@ public class DeviceCodeVerificationResourceCsrfTest {
     @Test
     public void shouldShowTheCodeFormBeforeCheckingTheRealmOnALegacyAddress() throws Exception {
         doThrow(new ResourceOwnerAuthenticationRequired(URI.create("https://login.example.com/root")))
-                .when(resourceOwnerSessionValidator).requireSessionForDeviceForm(eq(o2request), any(URI.class));
+                .when(resourceOwnerSessionValidator).requireSessionForDeviceForm(eq(o2request), any(URI.class), anyBoolean());
 
         assertThat(resource.userCodeForm()).isSameAs(page);
         assertThat(renderedFormDataModel()).containsEntry("csrf", CSRF_TOKEN);
@@ -578,7 +580,7 @@ public class DeviceCodeVerificationResourceCsrfTest {
         when(baseUrlProvider.getRootURL(servletRequest)).thenReturn("https://openam.example.com:8443/openam");
         when(o2request.getParameter("realm")).thenReturn("/child");
         doThrow(new ResourceOwnerAuthenticationRequired(URI.create("https://login.example.com/")))
-                .when(resourceOwnerSessionValidator).requireSessionForDeviceForm(eq(o2request), any(URI.class));
+                .when(resourceOwnerSessionValidator).requireSessionForDeviceForm(eq(o2request), any(URI.class), anyBoolean());
         resource.userCodeForm();
 
         ArgumentCaptor<Supplier<String>> target = ArgumentCaptor.forClass(Supplier.class);
@@ -597,21 +599,25 @@ public class DeviceCodeVerificationResourceCsrfTest {
     public Object[][] verificationFormOrigins() {
         return new Object[][] {
             {"http://openam.example.com:8080", "https://openam.example.com:8443"},
-            {"https://openam.example.com:8080", "https://openam.example.com:8080"}
+            {"http://verify.example.com:8080", "https://openam.example.com:8443"},
+            {"https://verify.example.com:8080", "https://verify.example.com:8080"}
         };
     }
 
     @Test(dataProvider = "verificationFormOrigins")
     public void formBehindTlsProxyUsesHttpsForXui(String advertisedOrigin, String expectedOrigin) throws Exception {
         String path = "/openam/oauth2/device/user?realm=%2F&ui_locales=en";
-        givenARequestTo("http://openam.example.com:8080" + path);
+        givenARequestTo("http://" + URI.create(advertisedOrigin).getAuthority() + path);
         when(providerSettingsFactory.isConfiguredVerificationAddress(URI.create(advertisedOrigin + path)))
                 .thenReturn(true);
-        when(baseUrlProvider.getRootURL(servletRequest)).thenReturn("https://openam.example.com:8443/openam");
+        BaseURLProvider fixedBase = mock(FixedBaseURLProvider.class);
+        when(baseURLProviderFactory.get(any())).thenReturn(fixedBase);
+        when(fixedBase.getRootURL(servletRequest)).thenReturn("https://openam.example.com:8443/openam");
 
         assertThat(resource.userCodeForm()).isSameAs(page);
         assertThat(renderedFormDataModel()).containsEntry("baseUrl", expectedOrigin + "/openam")
-                .containsEntry("secureFormUrl", expectedOrigin + path);
+                .containsEntry("secureFormUrl", expectedOrigin + path)
+                .containsEntry("fixedHttpsForm", expectedOrigin.equals("https://openam.example.com:8443"));
     }
 
     @DataProvider
@@ -645,6 +651,42 @@ public class DeviceCodeVerificationResourceCsrfTest {
         } else {
             assertThat(renderedFormDataModel()).containsEntry("errorCode", "not_found");
         }
+    }
+
+    @DataProvider
+    public Object[][] upgradedSharedForms() {
+        return new Object[][] {
+            {"https://login.example.com:8443", "?realm=%2F&ui_locales=en", true, false, true},
+            {"https://other.example.com:8443", "?realm=%2F&ui_locales=en", true, false, false},
+            {"https://login.example.com:8443", "?realm=%2F&ui_locales=fr", true, false, false},
+            {"https://login.example.com:8443", "?realm=%2F&ui_locales=en", false, false, false},
+            {"https://login.example.com:8443", "?realm=%2F&ui_locales=en", true, true, false}
+        };
+    }
+
+    @Test(dataProvider = "upgradedSharedForms")
+    public void sharedHttpAliasAcceptsItsFixedHttpsDestination(String origin, String query, boolean fixed,
+            boolean httpsAliasConfigured, boolean accepted) throws Exception {
+        String path = "/openam/oauth2/device/user";
+        givenARequestTo(origin + path + query);
+        when(servletRequest.getHeader("Origin")).thenReturn(origin);
+        when(o2request.getParameter("realm")).thenReturn("/");
+        BaseURLProvider routeBase = fixed ? mock(FixedBaseURLProvider.class) : baseUrlProvider;
+        when(baseURLProviderFactory.get("/")).thenReturn(routeBase);
+        when(routeBase.getRootURL(servletRequest)).thenReturn("https://login.example.com:8443/openam");
+        deviceCode = newDeviceCode("/child");
+        when(tokenStore.readDeviceCode(USER_CODE, o2request)).thenReturn(deviceCode);
+        when(providerSettingsFactory.getRealmProviderSettings("/child")).thenReturn(providerSettings);
+        when(providerSettings.getVerificationUrl()).thenReturn("http://verify.example.com" + path
+                + "?realm=%2F&ui_locales=en");
+        when(providerSettingsFactory.isConfiguredVerificationAddress(
+                URI.create("https://verify.example.com" + path + "?realm=%2F&ui_locales=en")))
+                .thenReturn(httpsAliasConfigured);
+        givenConsentIsImplied();
+
+        resource.verify(null);
+
+        assertThat(deviceCode.isAuthorized()).isEqualTo(accepted);
     }
 
     @Test
@@ -939,10 +981,10 @@ public class DeviceCodeVerificationResourceCsrfTest {
 
     /** The data model the rendered user code form was actually given. */
     @SuppressWarnings("unchecked")
-    private Map<String, String> renderedFormDataModel() {
+    private Map<String, Object> renderedFormDataModel() {
         verify(templateFactory).getTemplateRepresentation(FORM);
         ArgumentCaptor<Object> captor = ArgumentCaptor.forClass(Object.class);
         verify(page).setDataModel(captor.capture());
-        return (Map<String, String>) captor.getValue();
+        return (Map<String, Object>) captor.getValue();
     }
 }

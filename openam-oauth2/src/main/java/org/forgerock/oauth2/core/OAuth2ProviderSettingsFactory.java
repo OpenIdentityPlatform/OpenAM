@@ -12,7 +12,7 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  * Copyright 2014-2016 ForgeRock AS.
- * Portions copyright 2025-2026 3A Systems LLC.
+ * Portions Copyright 2025-2026 3A Systems, LLC.
  */
 
 package org.forgerock.oauth2.core;
@@ -166,7 +166,8 @@ public class OAuth2ProviderSettingsFactory implements ServiceListener {
     }
 
     /** Whether this realm explicitly advertises the address used to open the device form. */
-    public boolean advertisesVerificationAddress(String realm, URI address) throws ServerException {
+    public boolean advertisesVerificationAddress(String realm, URI address, boolean fixedHttpsDestination)
+            throws ServerException {
         try {
             String configured = getRealmProviderSettings(realm).getVerificationUrl();
             if (StringUtils.isBlank(configured)) {
@@ -177,10 +178,16 @@ public class OAuth2ProviderSettingsFactory implements ServiceListener {
                 return false;
             }
             Reference target = new Reference(normalizeVerificationAddress(address.resolve(advertised)));
-            // The browser upgrades a same-host HTTP bookmark to the public HTTPS port before code entry.
+            // An HTTP alias can land on the public HTTPS port or on the route realm's fixed HTTPS address.
             Reference form = new Reference(address).normalize();
             if ("http".equalsIgnoreCase(target.getScheme()) && "https".equalsIgnoreCase(form.getScheme())) {
                 target.setScheme("https");
+                // Initial GET prefers an explicitly configured HTTPS alias over the fixed base.
+                if (fixedHttpsDestination && advertised.getHost() != null && advertised.getRawUserInfo() == null
+                        && !advertised.getHost().equalsIgnoreCase(form.getHostDomain())
+                        && !isConfiguredVerificationAddress(target.toUri())) {
+                    target.setHostDomain(form.getHostDomain());
+                }
                 target.setHostPort(form.getHostPort() == -1 ? null : form.getHostPort());
             }
             return target.normalize().toUri().equals(form.toUri());

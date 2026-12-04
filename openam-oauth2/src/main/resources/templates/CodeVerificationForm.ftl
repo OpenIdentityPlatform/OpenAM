@@ -45,9 +45,12 @@
   <#if secureFormUrl??>
   <#-- Only the browser sees the public protocol when a proxy terminates TLS. -->
   var secureForm = new URL("${secureFormUrl?js_string}");
-  if (location.protocol === "http:" && location.hostname === secureForm.hostname) {
+  var sameHost = location.hostname === secureForm.hostname;
+  if (location.protocol === "http:" && (sameHost || ${(fixedHttpsForm!false)?c})) {
       require.skipDataMain = true;
-      secureForm.hash = location.hash;
+      if (sameHost) {
+          secureForm.hash = location.hash;
+      }
       location.replace(secureForm.href);
   }
   </#if>

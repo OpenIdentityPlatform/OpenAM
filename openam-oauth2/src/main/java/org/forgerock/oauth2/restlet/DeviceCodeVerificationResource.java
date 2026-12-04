@@ -12,7 +12,7 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  * Copyright 2015-2016 ForgeRock AS.
- * Portions Copyrighted 2025-2026 3A Systems LLC.
+ * Portions Copyright 2025-2026 3A Systems, LLC.
  */
 package org.forgerock.oauth2.restlet;
 
@@ -65,6 +65,7 @@ import org.forgerock.openam.cts.CTSPersistentStore;
 import org.forgerock.openam.oauth2.OAuth2Constants;
 import org.forgerock.openam.oauth2.OAuth2Utils;
 import org.forgerock.openam.services.baseurl.BaseURLProviderFactory;
+import org.forgerock.openam.services.baseurl.FixedBaseURLProvider;
 import org.forgerock.openam.utils.StringUtils;
 import org.forgerock.openam.xui.XUIState;
 import org.restlet.Context;
@@ -407,12 +408,13 @@ public class DeviceCodeVerificationResource extends ConsentRequiredResource {
     private Representation getTemplateRepresentation(String template, OAuth2Request request, String errorCode,
             Map<String, String> extraValues) {
         TemplateRepresentation response = getTemplateFactory(getContext()).getTemplateRepresentation(template);
-        Map<String, String> dataModel = new HashMap<>();
+        Map<String, Object> dataModel = new HashMap<>();
         dataModel.put("errorCode", errorCode);
         String rootUrl = getRootUrl(request);
         dataModel.put("baseUrl", rootUrl);
         if (FORM.equals(template) && "https".equalsIgnoreCase(new Reference(rootUrl).getScheme())) {
             dataModel.put("secureFormUrl", publicFormAddress(rootUrl).toString());
+            dataModel.put("fixedHttpsForm", sharedFormRoot == null && hasFixedBase(request));
         }
         List<String> locale = new ArrayList<>();
         for (Preference<Language> language : getRequest().getClientInfo().getAcceptedLanguages()) {
@@ -511,7 +513,9 @@ public class DeviceCodeVerificationResource extends ConsentRequiredResource {
                     sharedFormRoot = formRoot;
                 }
                 request.setLoginUrls(formRoot + "/UI/Login", () -> loginReturnAddress(address));
-                resourceOwnerSessionValidator.requireSessionForDeviceForm(request, address.toUri());
+                boolean fixedDestination = formRoot.equals(rootUrl) && "https".equalsIgnoreCase(address.getScheme())
+                        && hasFixedBase(request);
+                resourceOwnerSessionValidator.requireSessionForDeviceForm(request, address.toUri(), fixedDestination);
             } else {
                 setLoginUrls(request, flowId);
                 if (StringUtils.isNotEmpty(code.getAcrValues())) {
@@ -682,14 +686,24 @@ public class DeviceCodeVerificationResource extends ConsentRequiredResource {
             received = new Reference(origin + received.getPath());
             received.setQuery(canonical.getQuery());
             if (!origin.equals(URI.create(canonical.getHostIdentifier()))) {
-                return providerSettingsFactory.advertisesVerificationAddress(realm, received.toUri()) ? received : null;
+                return providerSettingsFactory.advertisesVerificationAddress(realm, received.toUri(), false)
+                        ? received : null;
             }
         }
         if (!canonical.equals(received)
-                && providerSettingsFactory.advertisesVerificationAddress(realm, received.toUri())) {
+                && providerSettingsFactory.advertisesVerificationAddress(realm, received.toUri(), false)) {
             return received;
         }
-        return providerSettingsFactory.advertisesVerificationAddress(realm, canonical.toUri()) ? canonical : null;
+        // Only the actual public form may stand in for the issuing provider's HTTP alias.
+        boolean fixedDestination = (origin != null || received.equals(canonical))
+                && "https".equalsIgnoreCase(canonical.getScheme()) && hasFixedBase(request);
+        return providerSettingsFactory.advertisesVerificationAddress(realm, canonical.toUri(), fixedDestination)
+                ? canonical : null;
+    }
+
+    private boolean hasFixedBase(OAuth2Request request) {
+        return baseURLProviderFactory.get(request.<String>getParameter(OAuth2Constants.Params.REALM))
+                instanceof FixedBaseURLProvider;
     }
 
     private Reference receivedFormAddress(Reference canonical) {

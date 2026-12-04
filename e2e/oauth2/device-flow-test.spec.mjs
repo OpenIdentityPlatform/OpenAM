@@ -422,6 +422,8 @@ test.describe("OAuth2 device verification endpoint", () => {
     });
 
     test.describe("Verification in a child realm on a shared hostname", () => {
+        const sharedBase = process.env.OPENAM_DEVICE_SHARED_BASE_URL ?? OPENAM_BASE;
+        const formBase = process.env.OPENAM_DEVICE_SHARED_FORM_BASE_URL ?? sharedBase;
         let realm, admin, realmUrl, oauthUrl, username;
         const clientId = "device_verification_client";
         const chain = "DeviceVerificationChain";
@@ -452,6 +454,15 @@ test.describe("OAuth2 device verification endpoint", () => {
             config.advancedOAuth2Config.supportedScopes = [SCOPE, "openid"];
             const updated = await request.put(provider, { headers, data: config });
             expect(updated.ok(), `configure device ACR: ${await updated.text()}`).toBeTruthy();
+
+            // In the HTTP-alias profile only root supplies the fixed HTTPS destination.
+            if (new URL(sharedBase).protocol === "http:" && new URL(formBase).protocol === "https:") {
+                const childBase = new URL(sharedBase).origin;
+                const base = await request.post(`${realmUrl}/realm-config/services/baseurl?_action=create`, {
+                    headers, data: { source: "FIXED_VALUE", fixedValue: childBase },
+                });
+                expect(base.ok(), `configure child Base URL: ${await base.text()}`).toBeTruthy();
+            }
         });
 
         test.afterAll(async ({ request }) => {
@@ -523,8 +534,8 @@ test.describe("OAuth2 device verification endpoint", () => {
         for (const sessionRealm of ["child", "root", "signed-out"]) {
             test(`A configured shared Verification URL accepts a child code from a ${sessionRealm} session`,
                 async ({ page, request }) => {
-                    const sharedBase = process.env.OPENAM_DEVICE_SHARED_BASE_URL ?? OPENAM_BASE;
-                    const shared = `${sharedBase}/oauth2/device/user?realm=%2F&ui_locales=en`;
+                    const path = "/oauth2/device/user?realm=%2F&ui_locales=en";
+                    const shared = sharedBase + path;
                     const provider = `${realmUrl}/realm-config/services/oauth-oidc`;
                     const headers = { iPlanetDirectoryPro: admin, "Accept-API-Version": "protocol=1.0,resource=1.0" };
                     const original = await (await request.get(provider, { headers })).json();
@@ -534,19 +545,26 @@ test.describe("OAuth2 device verification endpoint", () => {
                         const code = await startDeviceAuthorization(request, clientId, oauthUrl);
                         expect(code.verification_uri).toBe(shared);
                         if (sessionRealm === "signed-out") {
+                            const first = await request.get(shared, { maxRedirects: 0 });
+                            expect(first.status()).toBe(303);
+                            const login = new URL(first.headers().location);
+                            expect(login.origin + login.pathname).toBe(`${formBase}/UI/Login`);
                             await page.goto(shared);
                             await submitXuiLogin(page, USERNAME, PASSWORD);
                         } else {
-                            const login = new URL(`${sharedBase}/UI/Login`);
-                            const landing = new URL(`${sharedBase}/isAlive.jsp`);
+                            const login = new URL(`${formBase}/UI/Login`);
+                            const landing = new URL(`${formBase}/isAlive.jsp`);
                             login.searchParams.set("realm", sessionRealm === "child" ? `/${realm}` : "/");
                             login.searchParams.set("goto", landing.pathname);
                             await page.goto(login.href);
                             await submitXuiLogin(page, sessionRealm === "child" ? username : USERNAME, PASSWORD);
                             await expect(page).toHaveURL(landing.href, { timeout: 30_000 });
-                            await page.goto(shared);
+                            const initial = await page.request.get(shared, { maxRedirects: 0 });
+                            expect(initial.status(), "the existing session opens the code form").toBe(200);
+                            await page.goto(shared, { waitUntil: "commit" });
                         }
-                        await expect(page).toHaveURL(code.verification_uri, { timeout: 30_000 });
+                        await expect(page).toHaveURL(formBase + path, { timeout: 30_000 });
+                        await expect(page.locator("#deviceUserCode")).toBeVisible();
                         const submitted = await submitUserCodeForm(page, code.user_code);
                         if (sessionRealm !== "child") {
                             expect(submitted.status()).toBe(303);

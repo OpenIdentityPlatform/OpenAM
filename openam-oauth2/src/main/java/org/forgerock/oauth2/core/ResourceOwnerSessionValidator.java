@@ -13,7 +13,7 @@
  *
  * Copyright 2014-2016 ForgeRock AS.
  * Portions Copyrighted 2019 Open Source Solution Technology Corporation
- * Portions copyright 2025-2026 3A Systems LLC.
+ * Portions Copyright 2025-2026 3A Systems, LLC.
  */
 
 package org.forgerock.oauth2.core;
@@ -236,16 +236,17 @@ public class ResourceOwnerSessionValidator {
     /** A login requested for the submitted code must satisfy its ACR before the user can confirm it. */
     public void requireSessionForDeviceVerification(OAuth2Request request, String acrValues, boolean acrLoginAttempted)
             throws ResourceOwnerAuthenticationRequired, AccessDeniedException, ServerException, NotFoundException {
-        requireDeviceSession(request, acrValues, acrLoginAttempted, null);
+        requireDeviceSession(request, acrValues, acrLoginAttempted, null, false);
     }
 
     /** The initial form can also be shared by the provider in the user's session realm. */
-    public void requireSessionForDeviceForm(OAuth2Request request, URI formAddress)
+    public void requireSessionForDeviceForm(OAuth2Request request, URI formAddress, boolean fixedHttpsDestination)
             throws ResourceOwnerAuthenticationRequired, AccessDeniedException, ServerException, NotFoundException {
-        requireDeviceSession(request, null, false, formAddress);
+        requireDeviceSession(request, null, false, formAddress, fixedHttpsDestination);
     }
 
-    private void requireDeviceSession(OAuth2Request request, String acrValues, boolean acrLoginAttempted, URI formAddress)
+    private void requireDeviceSession(OAuth2Request request, String acrValues, boolean acrLoginAttempted, URI formAddress,
+            boolean fixedHttpsDestination)
             throws ResourceOwnerAuthenticationRequired, AccessDeniedException, ServerException, NotFoundException {
         SSOToken token = getResourceOwnerSession(request);
         try {
@@ -257,7 +258,8 @@ public class ResourceOwnerSessionValidator {
                     throw authenticationRequired(request);
                 }
                 String sessionRealm = dnWrapper.orgNameToRealmName(token.getProperty("Organization"));
-                if (!providerSettingsFactory.advertisesVerificationAddress(sessionRealm, formAddress)) {
+                if (!providerSettingsFactory.advertisesVerificationAddress(sessionRealm, formAddress,
+                        fixedHttpsDestination)) {
                     throw authenticationRequired(request);
                 }
             }
