@@ -5445,7 +5445,9 @@ Restoring the old behaviour restores all of it. With the property set and the li
 
 The Validation Service accepts exact URLs and URL patterns. See xref:chap-authz-policy.adoc#policy-patterns-wildcards["Specifying Resource Patterns with Wildcards"] for the wildcard syntax.
 
-* When a URL or pattern omits the port, OpenAM uses the default for its scheme. For HTTP it uses port `80` and for HTTPS it uses port `443`. Both `\https://app.example.com/reports` and `\https://app.example.com:443/reports` match `+https://*.example.com/*+`.
+* An omitted port defaults to `80` for the literal scheme `http` and to `443` for `https`. Both `\https://app.example.com/reports` and `\https://app.example.com:443/reports` match `+https://*.example.com/*+`.
++
+With a wildcard scheme such as `+http*+`, an omitted port matches any port. To allow only the standard HTTP and HTTPS ports, use separate patterns with literal schemes, such as `+http://app.example.com/reports+` and `+https://app.example.com/reports+`.
 
 * Wildcards in the scheme, host, and port match within those parts of the URL. For example, `+http*://*.com/*+` matches `\http://www.example.com/hello/world` and `\https://www.example.com/hello`.
 
