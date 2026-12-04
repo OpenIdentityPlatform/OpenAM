@@ -599,7 +599,9 @@ For example, `\http://www.example.com//path/`, and `\http://www.example.com/path
 +
 For example, `+*://*:*/*+` matches `\http://www.example.com:80/index.html`, `\https://www.example.com:443/index.html`, and `\http://www.example.net:8080/index.html`.
 +
-For the literal schemes `http` and `https`, an omitted port defaults to `80` and `443`, respectively. Therefore `+http://www.example.com/*+` is the same as `+http://www.example.com:80/*+`, and `+https://www.example.com/*+` is the same as `+https://www.example.com:443/*+`. With a wildcard scheme such as `+http*+`, an omitted port matches any port.
+For a pattern with `+*://+` and a fixed host, include `+:*+` to match any port, as in `+*://app.example.com:*/reports+`.
++
+For the literal schemes `http` and `https`, an omitted port defaults to `80` and `443`, respectively. Therefore `+http://www.example.com/*+` is the same as `+http://www.example.com:80/*+`, and `+https://www.example.com/*+` is the same as `+https://www.example.com:443/*+`. With the schemes `+http*+` and `+https*+`, an omitted port matches any port.
 
 * Wildcards cannot be escaped.
 

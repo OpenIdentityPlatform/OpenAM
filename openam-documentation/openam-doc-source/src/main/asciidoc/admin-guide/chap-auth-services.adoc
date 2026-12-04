@@ -5443,11 +5443,11 @@ Earlier versions treated an absent setting as permission to redirect anywhere, w
 Restoring the old behaviour restores all of it. With the property set and the list empty, OpenAM accepts any `http` or `https` `goto` URL, including a protocol relative one such as `//www.example.net/` and one whose real host hides behind a user information component, such as `\https://openam.example.com@www.example.net/`. Populating the list is the better answer; treat the property as a way to keep an upgrade moving, not as a setting to leave in place.
 ====
 
-The Validation Service accepts exact URLs and URL patterns. See xref:chap-authz-policy.adoc#policy-patterns-wildcards["Specifying Resource Patterns with Wildcards"] for the wildcard syntax.
+The Validation Service accepts exact URLs and URL patterns. For an absolute URL pattern, use `http`, `https`, `+http*+`, or `+https*+` as the scheme. The Validation Service interprets patterns beginning with `+*://+` as relative. See xref:chap-authz-policy.adoc#policy-patterns-wildcards["Specifying Resource Patterns with Wildcards"] for wildcard syntax in the host, port, path, and query string.
 
 * An omitted port defaults to `80` for the literal scheme `http` and to `443` for `https`. Both `\https://app.example.com/reports` and `\https://app.example.com:443/reports` match `+https://*.example.com/*+`.
 +
-With a wildcard scheme such as `+http*+`, an omitted port matches any port. To allow only the standard HTTP and HTTPS ports, use separate patterns with literal schemes, such as `+http://app.example.com/reports+` and `+https://app.example.com/reports+`.
+With the schemes `+http*+` and `+https*+`, an omitted port matches any port. To allow only the standard HTTP and HTTPS ports, use separate patterns with literal schemes, such as `+http://app.example.com/reports+` and `+https://app.example.com/reports+`.
 
 * Wildcards in the scheme, host, and port match within those parts of the URL. For example, `+http*://*.com/*+` matches `\http://www.example.com/hello/world` and `\https://www.example.com/hello`.
 
