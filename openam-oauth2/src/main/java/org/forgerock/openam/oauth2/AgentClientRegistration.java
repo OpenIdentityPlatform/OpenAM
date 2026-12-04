@@ -12,12 +12,13 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  * Copyright 2016 ForgeRock AS.
- * Portions Copyrighted 2026 3A Systems, LLC.
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 package org.forgerock.openam.oauth2;
 
 import java.net.URI;
 import java.security.Key;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Locale;
@@ -63,17 +64,19 @@ public class AgentClientRegistration implements OpenIdConnectClientRegistration 
 
     @Override
     public Set<URI> getRedirectUris() {
-        Set<URI> redirectUris = new HashSet<>();
-        final String cdssoRedirectUri = getCdssoRedirectUri();
-        final Set<URI> agentRootUris = getAgentRootUrisForCDSSO();
-        for (URI agentRootUri : agentRootUris) {
-            redirectUris.add(agentRootUri.resolve(cdssoRedirectUri));
-        }
-        return redirectUris;
+        return new HashSet<>(getRedirectUrisForMatching());
     }
 
-    private Set<URI> getAgentRootUrisForCDSSO() {
-        return Utils.getAttributeValuesAsUris(identity, AgentConstants.AGENT_ROOT_URL_FOR_CDSSO_ATTRIBUTE_NAME, logger);
+    @Override
+    public Collection<URI> getRedirectUrisForMatching() {
+        final String cdssoRedirectUri = getCdssoRedirectUri();
+        Map<String, URI> callbacks = new HashMap<>();
+        for (URI agentRootUri : Utils.getAttributeValuesAsUriList(identity,
+                AgentConstants.AGENT_ROOT_URL_FOR_CDSSO_ATTRIBUTE_NAME, logger)) {
+            URI callback = agentRootUri.resolve(cdssoRedirectUri);
+            callbacks.put(callback.toString(), callback);
+        }
+        return callbacks.values();
     }
 
     private String getCdssoRedirectUri() {

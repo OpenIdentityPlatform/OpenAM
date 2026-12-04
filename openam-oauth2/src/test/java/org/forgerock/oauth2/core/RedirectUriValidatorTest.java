@@ -1,3 +1,19 @@
+/*
+ * The contents of this file are subject to the terms of the Common Development and
+ * Distribution License (the License). You may not use this file except in compliance with the
+ * License.
+ *
+ * You can obtain a copy of the License at legal/CDDLv1.0.txt. See the License for the
+ * specific language governing permission and limitations under the License.
+ *
+ * When distributing Covered Software, include this CDDL Header Notice in each file and include
+ * the License file at legal/CDDLv1.0.txt. If applicable, add the following below the CDDL
+ * Header, with the fields enclosed by brackets [] replaced by your own identifying
+ * information: "Portions Copyright [year] [name of copyright owner]".
+ *
+ * Portions Copyright 2026 3A Systems, LLC.
+ */
+
 package org.forgerock.oauth2.core;
 
 import static org.mockito.BDDMockito.given;
@@ -6,7 +22,7 @@ import static org.mockito.Mockito.mock;
 
 import java.net.URI;
 import java.util.Arrays;
-import java.util.HashSet;
+import java.util.Collections;
 
 import org.forgerock.oauth2.core.exceptions.InvalidRequestException;
 import org.forgerock.oauth2.core.exceptions.RedirectUriMismatchException;
@@ -14,27 +30,18 @@ import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 public class RedirectUriValidatorTest {
-	private ClientRegistration clientRegistration;
-	
 	@Test
-	public void test() throws InvalidRequestException, RedirectUriMismatchException {
-		clientRegistration = mock(ClientRegistration.class);
-		given(clientRegistration.getRedirectUris()).willReturn( 
-				 new HashSet<>(Arrays.asList(new URI[]{
-						 URI.create("http://one"),
-						 URI.create("http://two"), 
-						 URI.create("http://three"),
-						 URI.create("https://192.168.0.1/login")
-				}))
-		);
-		new RedirectUriValidator().validate(clientRegistration, "https://192.168.0.1/login?idp_id=1");
+	public void shouldAcceptRegisteredRedirectUriWithQuery()
+			throws InvalidRequestException, RedirectUriMismatchException {
+		String uri = "https://client.example.com/login?idp_id=1";
+		validate(uri, uri);
 	}
 
 	private static void validate(String registered, String requested)
 			throws InvalidRequestException, RedirectUriMismatchException {
 		ClientRegistration registration = mock(ClientRegistration.class);
-		given(registration.getRedirectUris()).willReturn(new HashSet<>(Arrays.asList(
-				URI.create("https://app.example.com/callback"), URI.create(registered))));
+		given(registration.getRedirectUrisForMatching()).willReturn(Arrays.asList(
+				URI.create("https://app.example.com/callback"), URI.create(registered)));
 		new RedirectUriValidator().validate(registration, requested);
 	}
 
@@ -51,7 +58,7 @@ public class RedirectUriValidatorTest {
 				// wildcard port
 				{"http://localhost:*/callback", "http://localhost:43123/callback"},
 				{"http://127.0.0.1:*/callback", "http://127.0.0.1:1/callback"},
-				{"http://localhost:*/callback", "http://localhost:43123/callback?state=abc"},
+				{"http://localhost:*/callback?client=test", "http://localhost:43123/callback?client=test"},
 				{"http://LOCALHOST:*/callback", "http://localhost:5000/callback"},
 				{"http://localhost:*/callback", "http://LocalHost:5000/callback"},
 				// port range, inclusive
@@ -76,6 +83,11 @@ public class RedirectUriValidatorTest {
 	@DataProvider
 	public Object[][] rejectedRedirects() {
 		return new Object[][] {
+				// The complete query must match the registration, including for loopback port patterns.
+				{"https://client.example.com/cb", "https://client.example.com/cb?client=test"},
+				{"https://client.example.com/cb?client=test", "https://client.example.com/cb?client=TEST"},
+				{"https://client.example.com/cb?next=%2F", "https://client.example.com/cb?next=%2f"},
+				{"http://localhost:*/cb?client=test", "http://localhost:46500/cb"},
 				// an explicit loopback port is not widened
 				{"http://localhost:8765/callback", "http://localhost:8766/callback"},
 				// outside the range
@@ -138,7 +150,7 @@ public class RedirectUriValidatorTest {
 	public void shouldRequireRedirectUriWhenTheSoleRegistrationIsAPortPattern(String registered)
 			throws InvalidRequestException, RedirectUriMismatchException {
 		ClientRegistration registration = mock(ClientRegistration.class);
-		given(registration.getRedirectUris()).willReturn(new HashSet<>(Arrays.asList(URI.create(registered))));
+		given(registration.getRedirectUrisForMatching()).willReturn(Collections.singletonList(URI.create(registered)));
 		new RedirectUriValidator().validate(registration, null);
 	}
 
@@ -146,8 +158,8 @@ public class RedirectUriValidatorTest {
 	public void shouldAllowAnOmittedRedirectUriWhenTheSoleRegistrationIsPortless()
 			throws InvalidRequestException, RedirectUriMismatchException {
 		ClientRegistration registration = mock(ClientRegistration.class);
-		given(registration.getRedirectUris())
-				.willReturn(new HashSet<>(Arrays.asList(URI.create("http://localhost/callback"))));
+		given(registration.getRedirectUrisForMatching())
+				.willReturn(Collections.singletonList(URI.create("http://localhost/callback")));
 		new RedirectUriValidator().validate(registration, null);
 	}
 }

@@ -25,6 +25,7 @@
  * $Id: FMSigProvider.java,v 1.5 2009/05/09 15:43:59 mallas Exp $
  *
  *  Portions Copyrighted 2011-2016 ForgeRock AS.
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 
 package com.sun.identity.saml2.xmlsig;
@@ -72,7 +73,6 @@ public final class FMSigProvider implements SigProvider {
 
     private static String c14nMethod = null;
     private static String transformAlg = null;
-    private static String sigAlg = null;
     private static String digestAlg = null;
     // flag to check if the partner's signing cert included in
     // the XML doc is the same as the one in its meta data
@@ -87,8 +87,6 @@ public final class FMSigProvider implements SigProvider {
 	transformAlg = SystemPropertiesManager.get(
 	    SAML2Constants.TRANSFORM_ALGORITHM,
 	    Transforms.TRANSFORM_C14N_EXCL_OMIT_COMMENTS); 
-	sigAlg = SystemPropertiesManager.get(
-	    SAML2Constants.XMLSIG_ALGORITHM); 
 	digestAlg = SystemPropertiesManager.get(
 	    SAML2Constants.DIGEST_ALGORITHM,
             Constants.ALGO_ID_DIGEST_SHA1);
@@ -103,10 +101,34 @@ public final class FMSigProvider implements SigProvider {
 	}
     }
     
+    private final String configuredSignatureAlgorithm;
+
     /**
      * Default Constructor
      */
     public FMSigProvider() {
+        this(SystemPropertiesManager.get(SAML2Constants.XMLSIG_ALGORITHM));
+    }
+
+    FMSigProvider(String configuredSignatureAlgorithm) {
+        this.configuredSignatureAlgorithm = configuredSignatureAlgorithm;
+    }
+
+    private String getSignatureAlgorithm(PrivateKey key) throws SAML2Exception {
+        if (!StringUtils.isBlank(configuredSignatureAlgorithm)) {
+            return configuredSignatureAlgorithm;
+        }
+        String algorithm = key.getAlgorithm();
+        if ("EC".equalsIgnoreCase(algorithm)) {
+            return XMLSignature.ALGO_ID_SIGNATURE_ECDSA_SHA256;
+        }
+        if (SAML2Constants.RSA.equalsIgnoreCase(algorithm)) {
+            return XMLSignature.ALGO_ID_SIGNATURE_RSA_SHA1;
+        }
+        if (SAML2Constants.DSA.equalsIgnoreCase(algorithm)) {
+            return XMLSignature.ALGO_ID_SIGNATURE_DSA;
+        }
+        throw new SAML2Exception(SAML2SDKUtils.BUNDLE_NAME, "unsupportedXmlSigningKey", new Object[]{algorithm});
     }
     
     /**
@@ -152,26 +174,13 @@ public final class FMSigProvider implements SigProvider {
 	} catch (XMLSecurityException xse1) {
 	    throw new SAML2Exception(xse1);
 	}
-    root.setIdAttribute(SAML2Constants.ID, true);
-	try {
-	    if ((sigAlg == null) || (sigAlg.trim().length() == 0)) {
-	       if (privateKey.getAlgorithm().equalsIgnoreCase(
-			SAML2Constants.DSA)) {
-	           sigAlg = 
-	               XMLSignature.ALGO_ID_SIGNATURE_DSA;
-	       } else { 
-	           if (privateKey.getAlgorithm().equalsIgnoreCase(
-			SAML2Constants.RSA)) {
-	               sigAlg = 
-	                   XMLSignature.ALGO_ID_SIGNATURE_RSA_SHA1;
-                   }
-	       }  
-	    }        
-	    sig = new XMLSignature(
-		doc, "", sigAlg, c14nMethod);
-	} catch (XMLSecurityException xse2) {
-	    throw new SAML2Exception(xse2);
-	}	    
+        root.setIdAttribute(SAML2Constants.ID, true);
+        String signatureAlgorithm = getSignatureAlgorithm(privateKey);
+        try {
+            sig = new XMLSignature(doc, "", signatureAlgorithm, c14nMethod);
+        } catch (XMLSecurityException e) {
+            throw new SAML2Exception(e);
+        }
 	Node firstChild = root.getFirstChild();
 	while (firstChild != null &&
 	       (firstChild.getLocalName() == null ||
@@ -217,11 +226,14 @@ public final class FMSigProvider implements SigProvider {
 		throw new SAML2Exception(xse3);
 	    }		
 	}
-	try {
-	    sig.sign(privateKey);
-	} catch (XMLSignatureException sige2) {
-	    throw new SAML2Exception(sige2);
-	}	    
+        try {
+            sig.sign(privateKey);
+        } catch (XMLSignatureException e) {
+            SAML2Exception failure = new SAML2Exception(SAML2SDKUtils.BUNDLE_NAME, "xmlSigningFailed",
+                    new Object[]{signatureAlgorithm, privateKey.getAlgorithm()});
+            failure.initCause(e);
+            throw failure;
+        }
 	if (SAML2SDKUtils.debug.messageEnabled()) {
 	    SAML2SDKUtils.debug.message(
 		classMethod +

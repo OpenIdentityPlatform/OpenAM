@@ -12,6 +12,7 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  *  Copyright 2016 ForgeRock AS.
+ * Portions Copyright 2026 3A Systems, LLC.
  *
  */
 
@@ -58,6 +59,7 @@ public class RedirectUriResolverTest {
     public void setup() {
         clientRegistrationStore = mock(ClientRegistrationStore.class);
         clientRegistration = mock(ClientRegistration.class);
+        given(clientRegistration.getRedirectUrisForMatching()).willCallRealMethod();
         resolver = new RedirectUriResolver(clientRegistrationStore);
 
         uriSetWithMany = new HashSet<>(Arrays.asList(new URI[]{URI.create("http://one"),

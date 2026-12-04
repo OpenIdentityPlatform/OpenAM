@@ -727,7 +727,9 @@ $ ls openam
 [#enable-cors-support]
 === Enabling CORS Support
 
-The WAR includes the OpenAM CORS filter. After setup, manage allowed origins, methods, and headers in Configure > Global Services > CORS Settings. See xref:../how-to/how-to-enable-cors.adoc[How to Enable CORS]. Allow only the origins and request options your applications require.
+The WAR includes the OpenAM CORS filter. Starting with OpenAM 14.8.4, configure allowed origins, methods, and headers after setup under *Configure* → *Global Services* → *CORS Settings*.
+Allow only the origins and request options your applications require.
+See xref:../how-to/how-to-enable-cors.adoc[How to Enable CORS] for the console procedure and the `web.xml` settings for earlier 14.x releases.
 
 [#sec-enable-securid]
 === Enabling RSA SecurID Support

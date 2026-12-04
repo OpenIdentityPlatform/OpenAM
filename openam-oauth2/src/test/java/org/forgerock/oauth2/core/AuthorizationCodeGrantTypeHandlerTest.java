@@ -35,6 +35,7 @@ import org.forgerock.oauth2.core.exceptions.InvalidRequestException;
 import org.forgerock.openam.oauth2.OAuth2UrisFactory;
 import org.mockito.ArgumentMatchers;
 import org.testng.annotations.BeforeMethod;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 /**
@@ -120,8 +121,17 @@ public class AuthorizationCodeGrantTypeHandlerTest {
         }
     }
 
-    @Test (expectedExceptions = InvalidGrantException.class)
-    public void handleShouldThrowInvalidGrantExceptionWhenRedirectUriDontMatch() throws Exception {
+    @DataProvider
+    public Object[][] differentRedirectUris() {
+        return new Object[][] {
+            {"https://client.example.com/other"},
+            {"https://client.example.com/login"},
+            {"https://client.example.com/login?idp_id=TEST"}
+        };
+    }
+
+    @Test(dataProvider = "differentRedirectUris", expectedExceptions = InvalidGrantException.class)
+    public void shouldRejectRedirectUriDifferentFromIssuedCode(String redirectUri) throws Exception {
 
         //Given
         OAuth2Request request = mock(OAuth2Request.class);
@@ -131,10 +141,10 @@ public class AuthorizationCodeGrantTypeHandlerTest {
 
         given(uris.getTokenEndpoint()).willReturn("Token Endpoint");
         given(clientAuthenticator.authenticate(request, "Token Endpoint")).willReturn(clientRegistration);
-        given(request.getParameter("redirect_uri")).willReturn("REDIRECT_URI");
+        given(request.getParameter("redirect_uri")).willReturn(redirectUri);
         given(tokenStore.readAuthorizationCode(eq(request), anyString())).willReturn(authorizationCode);
         given(authorizationCode.isIssued()).willReturn(false);
-        given(authorizationCode.getRedirectUri()).willReturn("OTHER_REDIRECT_URI");
+        given(authorizationCode.getRedirectUri()).willReturn("https://client.example.com/login?idp_id=test");
 
         //When
         grantTypeHandler.handle(request);
@@ -239,9 +249,10 @@ public class AuthorizationCodeGrantTypeHandlerTest {
     }
 
     @Test
-    public void shouldHandle() throws Exception {
+    public void shouldExchangeCodeWithRegisteredQueryInRedirectUri() throws Exception {
 
         //Given
+        String redirectUri = "https://client.example.com/login?idp_id=1";
         OAuth2Request request = mock(OAuth2Request.class);
         given(request.getParameter("code")).willReturn("abc123");
         ClientRegistration clientRegistration = mock(ClientRegistration.class);
@@ -251,10 +262,10 @@ public class AuthorizationCodeGrantTypeHandlerTest {
 
         given(uris.getTokenEndpoint()).willReturn("Token Endpoint");
         given(clientAuthenticator.authenticate(request, "Token Endpoint")).willReturn(clientRegistration);
-        given(request.getParameter("redirect_uri")).willReturn("REDIRECT_URI");
+        given(request.getParameter("redirect_uri")).willReturn(redirectUri);
         given(tokenStore.readAuthorizationCode(eq(request), anyString())).willReturn(authorizationCode);
         given(authorizationCode.isIssued()).willReturn(false);
-        given(authorizationCode.getRedirectUri()).willReturn("REDIRECT_URI");
+        given(authorizationCode.getRedirectUri()).willReturn(redirectUri);
         given(authorizationCode.getClientId()).willReturn("CLIENT_ID");
         given(clientRegistration.getClientId()).willReturn("CLIENT_ID");
         given(authorizationCode.getExpiryTime()).willReturn(currentTimeMillis() + 100);

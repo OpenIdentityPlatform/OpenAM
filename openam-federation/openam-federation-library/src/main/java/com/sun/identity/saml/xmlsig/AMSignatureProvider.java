@@ -25,7 +25,7 @@
  * $Id: AMSignatureProvider.java,v 1.11 2009/08/29 03:06:47 mallas Exp $
  *
  * Portions Copyrighted 2013-2016 ForgeRock AS.
- * Portions Copyrighted 2026 3A Systems, LLC
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 
 package com.sun.identity.saml.xmlsig;
@@ -214,7 +214,7 @@ public class AMSignatureProvider implements SignatureProvider {
             } 
             root = doc.getDocumentElement(); 
         
-            if (algorithm == null || algorithm.length() == 0) {
+            if (StringUtils.isBlank(algorithm)) {
                 algorithm = getKeyAlgorithm(privateKey); 
             }
             if (!isValidAlgorithm(algorithm)) {
@@ -520,8 +520,8 @@ public class AMSignatureProvider implements SignatureProvider {
             if (!idAttrName.equals(DEF_ID_ATTRIBUTE)) {
                 root.setIdAttribute(idAttrName, true);
             }
-            if (algorithm == null || algorithm.length() == 0) {
-                algorithm = getKeyAlgorithm(privateKey); ; 
+            if (StringUtils.isBlank(algorithm)) {
+                algorithm = getKeyAlgorithm(privateKey);
             }    
             if (!isValidAlgorithm(algorithm)) { 
                 throw new XMLSignatureException( 
@@ -658,7 +658,7 @@ public class AMSignatureProvider implements SignatureProvider {
                           SAMLUtilsCommon.bundle.getString("nullprivatekey"));   
             }                   
 
-            if (algorithm == null || algorithm.length() == 0) {   
+            if (StringUtils.isBlank(algorithm)) {
                 algorithm = getKeyAlgorithm(privateKey); 
             }    
             if (!isValidAlgorithm(algorithm)) { 
@@ -838,7 +838,7 @@ public class AMSignatureProvider implements SignatureProvider {
                           SAMLUtilsCommon.bundle.getString("nullprivatekey"));
             }
 
-            if (algorithm == null || algorithm.length() == 0) {
+            if (StringUtils.isBlank(algorithm)) {
                 algorithm = getKeyAlgorithm(privateKey); 
             }
             if (!isValidAlgorithm(algorithm)) {
@@ -980,7 +980,7 @@ public class AMSignatureProvider implements SignatureProvider {
             // TODO: code clean up
             // should find cert alias, add security token and call signXML
             // to avoid code duplication
-            if (algorithm == null || algorithm.length() == 0) {   
+            if (StringUtils.isBlank(algorithm)) {
                 algorithm = getKeyAlgorithm(privateKey); 
             }    
             if (!isValidAlgorithm(algorithm)) { 
@@ -1850,6 +1850,9 @@ public class AMSignatureProvider implements SignatureProvider {
             algorithm.equals(SAMLConstants.ALGO_ID_SIGNATURE_RSA_SHA256) ||
             algorithm.equals(SAMLConstants.ALGO_ID_SIGNATURE_RSA_SHA384) ||
             algorithm.equals(SAMLConstants.ALGO_ID_SIGNATURE_RSA_SHA512) ||
+            algorithm.equals(XMLSignature.ALGO_ID_SIGNATURE_ECDSA_SHA256) ||
+            algorithm.equals(XMLSignature.ALGO_ID_SIGNATURE_ECDSA_SHA384) ||
+            algorithm.equals(XMLSignature.ALGO_ID_SIGNATURE_ECDSA_SHA512) ||
             algorithm.equals(SAMLConstants.ALGO_ID_MAC_HMAC_NOT_RECOMMENDED_MD5) ||
             algorithm.equals(SAMLConstants.ALGO_ID_MAC_HMAC_RIPEMD160) ||
             algorithm.equals(SAMLConstants.ALGO_ID_MAC_HMAC_SHA256) ||
@@ -1892,9 +1895,12 @@ public class AMSignatureProvider implements SignatureProvider {
     }	       
     
     private String getKeyAlgorithm(PrivateKey pk) {
-        if (defaultSigAlg != null && !defaultSigAlg.equals("")) {
+        if (!StringUtils.isBlank(defaultSigAlg)) {
             return defaultSigAlg;
         }    
+        if ("EC".equalsIgnoreCase(pk.getAlgorithm())) {
+            return XMLSignature.ALGO_ID_SIGNATURE_ECDSA_SHA256;
+        }
         if (pk.getAlgorithm().equalsIgnoreCase("DSA")) {
             return SAMLConstants.ALGO_ID_SIGNATURE_DSA; 
         } 

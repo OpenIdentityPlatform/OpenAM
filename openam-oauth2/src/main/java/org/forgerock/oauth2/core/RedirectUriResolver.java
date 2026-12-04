@@ -12,7 +12,7 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  *  Copyright 2016 ForgeRock AS.
- * Portions copyright 2025 3A Systems LLC.
+ * Portions Copyright 2025-2026 3A Systems, LLC.
  *
  */
 
@@ -24,7 +24,7 @@ import static org.forgerock.oauth2.core.Utils.isEmpty;
 
 import jakarta.inject.Inject;
 import java.net.URI;
-import java.util.Set;
+import java.util.Collection;
 
 import org.forgerock.oauth2.core.exceptions.InvalidClientException;
 import org.forgerock.oauth2.core.exceptions.InvalidRequestException;
@@ -67,7 +67,7 @@ public class RedirectUriResolver {
                 getParameter(CLIENT_ID), request);
 
         if (clientRegistration != null) {
-            Set<URI> redirectUris = clientRegistration.getRedirectUris();
+            Collection<URI> redirectUris = clientRegistration.getRedirectUrisForMatching();
 
             if (isEmpty(redirectUris)) {
                 throw new InvalidRequestException("Failed to resolve the redirect URI, no URI's registered");

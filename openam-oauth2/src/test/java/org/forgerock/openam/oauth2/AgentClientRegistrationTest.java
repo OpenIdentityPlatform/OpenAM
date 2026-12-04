@@ -12,6 +12,7 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  * Copyright 2016 ForgeRock AS.
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 package org.forgerock.openam.oauth2;
 
@@ -28,6 +29,7 @@ import java.util.Set;
 
 import org.forgerock.oauth2.core.OAuth2ProviderSettings;
 import org.forgerock.oauth2.core.RealmOAuth2ProviderSettings;
+import org.forgerock.oauth2.core.RedirectUriValidator;
 import org.forgerock.oauth2.core.exceptions.ServerException;
 import org.forgerock.openam.agent.AgentConstants;
 import org.testng.annotations.BeforeClass;
@@ -69,6 +71,26 @@ public class AgentClientRegistrationTest {
         assertThat(agentClientRegistration.getRedirectUris())
                 .isEqualTo(new HashSet<>(Collections.singletonList(URI
                         .create("http://agent.root.uri:8080/redirect/uri"))));
+    }
+
+    @Test
+    public void acceptsCallbacksResolvedFromEachAgentRootSpelling() throws Exception {
+        setUpAgentWithAttribute(AgentConstants.AGENT_ROOT_URL_FOR_CDSSO_ATTRIBUTE_NAME,
+                "[0]=https://APP.example.org/", "[1]=https://app.example.org/");
+        setUpAgentWithAttribute(AgentConstants.CDSSO_REDIRECT_URI_ATTRIBUTE_NAME, CDSSO_REDIRECT_URI);
+        RedirectUriValidator validator = new RedirectUriValidator();
+
+        validator.validate(agentClientRegistration, "https://APP.example.org/redirect/uri");
+        validator.validate(agentClientRegistration, "https://app.example.org/redirect/uri");
+    }
+
+    @Test
+    public void allowsAnOmittedRedirectUriWhenAgentRootsResolveToTheSameCallback() throws Exception {
+        setUpAgentWithAttribute(AgentConstants.AGENT_ROOT_URL_FOR_CDSSO_ATTRIBUTE_NAME,
+                "[0]=https://app.example.org/one/", "[1]=https://app.example.org/two/");
+        setUpAgentWithAttribute(AgentConstants.CDSSO_REDIRECT_URI_ATTRIBUTE_NAME, CDSSO_REDIRECT_URI);
+
+        new RedirectUriValidator().validate(agentClientRegistration, null);
     }
 
     @Test(expectedExceptions = OAuthProblemException.class)

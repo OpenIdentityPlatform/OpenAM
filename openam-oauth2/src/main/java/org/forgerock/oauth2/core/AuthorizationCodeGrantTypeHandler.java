@@ -12,7 +12,7 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  * Copyright 2014-2016 ForgeRock AS.
- * Portions copyright 2025-2026 3A Systems LLC.
+ * Portions Copyright 2025-2026 3A Systems, LLC.
  */
 
 package org.forgerock.oauth2.core;
@@ -22,11 +22,9 @@ import static org.forgerock.oauth2.core.Utils.joinScope;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 
-import java.net.URISyntaxException;
 import java.util.List;
 import java.util.Set;
 
-import org.forgerock.http.MutableUri;
 import org.forgerock.oauth2.core.exceptions.InvalidClientException;
 import org.forgerock.oauth2.core.exceptions.InvalidCodeException;
 import org.forgerock.oauth2.core.exceptions.InvalidGrantException;
@@ -118,21 +116,8 @@ public class AuthorizationCodeGrantTypeHandler extends GrantTypeHandler {
                 logger.error("Authorization Code has already been issued, " + code);
                 throw new InvalidGrantException();
             }
-            
-            MutableUri mutableCodeUri = null;
-            try {
-            	mutableCodeUri = MutableUri.uri(authorizationCode.getRedirectUri());
-    	        if(mutableCodeUri.getRawQuery() != null) {
-    	        	mutableCodeUri.setQuery(null);
-    	        }
-    	        if(mutableCodeUri.getRawFragment() != null) {
-    	        	mutableCodeUri.setRawFragment(null);
-    	        }
-            }catch(URISyntaxException e) {
-            	 throw new InvalidRequestException("Invalid parameter: redirect_uri");
-            }
 
-            if (!mutableCodeUri.toString().equalsIgnoreCase(redirectUri)) {
+            if (redirectUri == null || !redirectUri.equals(authorizationCode.getRedirectUri())) {
                 logger.error("Authorization code was issued with a different redirect URI, " + code + ". Expected, "
                         + authorizationCode.getRedirectUri() + ", actual, " + redirectUri);
                 throw new InvalidGrantException();
