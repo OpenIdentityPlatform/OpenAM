@@ -4625,10 +4625,10 @@ Default: `org.forgerock.openam.selfservice.config.flows.ForgottenUsernameConfigP
 `ssoadm` service name: `validationService`
 
 Valid goto URL Resources::
-By default, OpenAM redirects the user to one of the URLs specified in the `goto` parameter supplied to the authentication interface. To enhance security, a list of valid URL resources can be specified here so OpenAM can validate the `goto` URL against them. OpenAM will only redirect a user if the goto URL matches any of the resources specified in this setting. If no setting is present, it is assumed that the goto URL is valid. Resources defined here can have the "*" wildcard defined, where "*" matches all characters except "?".
+Specifies the allowed absolute destinations for the `goto` and `gotoOnFail` parameters in the authentication realm. Enter exact URLs or patterns for the application pages users may return to after authentication. See xref:../admin-guide/chap-auth-services.adoc#configure-valid-goto-url-resources[Configuring Valid goto URL Resources] for wildcard rules and how OpenAM recognizes its own origins.
 
 +
-Default: No validation URLs are specified. OpenAM accepts `goto` URLs without validation.
+The realm uses the service schema default when it has no value of its own. The shipped default list is empty. Starting with OpenAM 16.1.4, an empty list allows relative URLs and absolute URLs on a recognized OpenAM origin by default. This check also applies when Validation Service has not been explicitly added to the realm.
 
 +
 `ssoadm` attribute: `openam-auth-valid-goto-resources`

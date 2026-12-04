@@ -66,16 +66,16 @@ If however you cannot avoid installing the web server and policy agent as root, 
 
 --
 
-How do I increase security against possible phishing attacks through open redirect?::
+Why does login succeed without returning me to the page protected by the web policy agent?::
 +
 --
-You can specify a list of valid URL resources against which OpenAM validates the `goto` and `gotoOnFail` URL using the Valid `goto` URL Resource service.
+When the agent sends a browser to OpenAM for login, it passes the originally requested URL in `goto`. OpenAM checks that destination against the Validation Service settings for the realm where the user signs in.
 
-OpenAM only redirects a user if the `goto` and `gotoOnFail` URL matches any of the resources specified in this setting. If no setting is present, it is assumed that the `goto` and `gotoOnFail` URL is valid.
+Starting with OpenAM 16.1.4, the default for an empty list allows relative URLs and absolute URLs on a recognized OpenAM origin. For example, if OpenAM runs on `am.example.com` and the application runs on `app.example.com`, the application has a different origin even when both hosts share the session cookie domain `.example.com`.
 
-To set the Valid `goto` URL Resources, use the OpenAM console, and navigate to Realms > __Realm Name__ > Services. Click Add, select Validation Service, and then add one or more valid `goto` URLs.
+In the console, go to Realms > __Realm Name__ > Services and open Validation Service. If it is missing, click Add and select it. Under *Valid goto URL Resources*, add the destinations the agent sends and save. You can install the agent first. Configure the URLs before testing the browser's return to the application.
 
-You can use the "*" wildcard to define resources, where "*" matches all characters except "?". For example, you can use the wildcards, such as `\https://website.example.com/*` or `\https://website.example.com/*?*`. For more specific patterns, use resource names with wildcards as described in the procedure, xref:../admin-guide/chap-auth-services.adoc#configure-valid-goto-url-resources[Configuring Valid goto URL Resources].
+For example, the exact entry `\https://app.example.com/` covers the application root. To return users to pages such as `\https://app.example.com/reports`, allow those paths as well. If a destination includes a query string, the pattern must cover it. For example, `\https://app.example.com/reports?*` covers queries on that path. See xref:../admin-guide/chap-auth-services.adoc#configure-valid-goto-url-resources[Configuring Valid goto URL Resources] for pattern matching rules.
 
 --
 
