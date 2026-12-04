@@ -13,7 +13,7 @@
  * Header, with the fields enclosed by brackets [] replaced by your own identifying
  * information: "Portions copyright [year] [name of copyright owner]".
  *
- * Portions copyright 2025 3A Systems LLC.
+ * Portions Copyright 2025-2026 3A Systems, LLC.
  */
 
 package org.forgerock.openam.xui;
@@ -30,11 +30,13 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.util.Map;
 
+import com.sun.identity.authentication.util.ISAuthConstants;
 import com.sun.identity.shared.Constants;
 import com.sun.identity.shared.debug.Debug;
 import com.sun.identity.sm.ServiceSchemaManager;
 import com.google.common.annotations.VisibleForTesting;
 import org.forgerock.guice.core.InjectorHolder;
+import org.forgerock.openam.utils.StringUtils;
 import org.owasp.esapi.ESAPI;
 import org.owasp.esapi.errors.EncodingException;
 
@@ -94,7 +96,12 @@ public class XUIFilter implements Filter {
         if (xuiState.isXUIEnabled() && request.getRequestURI() != null) {
             String query = request.getQueryString();
             if (request.getRequestURI().contains("UI/Logout")) {
-                sendRedirect(response, xuiBasePath, query, LOGOUT_PATH);
+                String logoutPath = LOGOUT_PATH;
+                String gotoUrl = request.getParameter(ISAuthConstants.GOTO_PARAM);
+                if (!StringUtils.isEmpty(gotoUrl)) {
+                    logoutPath += "&goto=" + StringUtils.encodeURIComponent(gotoUrl, "UTF-8");
+                }
+                sendRedirect(response, xuiBasePath, query, logoutPath);
             } else if (request.getRequestURI().contains("idm/EndUser")) {
                 sendRedirect(response, xuiBasePath, query, PROFILE_PAGE_PATH);
             } else {

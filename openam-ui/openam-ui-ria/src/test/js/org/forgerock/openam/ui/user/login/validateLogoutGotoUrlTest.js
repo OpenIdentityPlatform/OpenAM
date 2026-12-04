@@ -24,6 +24,26 @@ define([
     // Built rather than written out, so that no linter takes the test data for a script URL.
     const SCRIPT_URL = `${"javascript"}:alert(document.domain)`;
 
+    describe("XUI logout route", () => {
+        it("passes the encoded destination to the validator", (done) => {
+            const encoded = encodeURIComponent("https://app.example.com/search?q=a+b&path=%2F#results");
+            const validate = sinon.stub().returns($.Deferred().promise());
+
+            new Squire()
+                .mock("org/forgerock/commons/ui/common/main/Router", {})
+                .mock("org/forgerock/commons/ui/common/main/EventManager", {})
+                .mock("org/forgerock/openam/ui/user/login/validateLogoutGotoUrl", { "default": validate })
+                .require(["config/process/AMConfig", "org/forgerock/openam/ui/common/util/Constants"],
+                    (processes, Constants) => {
+                        const logout = processes.find((process) => process.startEvent === Constants.EVENT_LOGOUT);
+                        logout.processDescription({ args: [`&goto=${encoded}`] }, {}, {}, {}, { stop: sinon.stub() });
+
+                        expect(validate).to.have.been.calledWithExactly(encoded);
+                        done();
+                    });
+        });
+    });
+
     describe("org/forgerock/openam/ui/user/login/validateLogoutGotoUrl", () => {
         let validate;
         let SessionToken;

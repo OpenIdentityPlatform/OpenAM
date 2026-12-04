@@ -21,9 +21,9 @@ define([
     "org/forgerock/openam/ui/common/util/Constants",
     "org/forgerock/commons/ui/common/main/EventManager",
     "org/forgerock/commons/ui/common/main/Router",
-    "org/forgerock/commons/ui/common/util/URIUtils",
+    "org/forgerock/openam/ui/common/util/uri/query",
     "org/forgerock/openam/ui/user/login/validateLogoutGotoUrl"
-], ($, _, Constants, EventManager, Router, URIUtils, validateLogoutGotoUrl) => {
+], ($, _, Constants, EventManager, Router, query, validateLogoutGotoUrl) => {
     return [{
         startEvent: Constants.EVENT_LOGOUT,
         description: "used to override common logout event",
@@ -38,7 +38,7 @@ define([
         ],
         processDescription (event, router, conf, sessionManager, SessionValidator, creators, store) {
             var argsURLFragment = event ? (event.args ? event.args[0] : "") : "",
-                urlParams = URIUtils.parseQueryString(argsURLFragment);
+                urlParams = query.parseParameters(argsURLFragment);
 
             SessionValidator.stop();
 
