@@ -11,7 +11,7 @@
  * Header, with the fields enclosed by brackets [] replaced by your own identifying
  * information: "Portions copyright [year] [name of copyright owner]".
  *
- * Portions copyright 2026 3A Systems LLC.
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 
 module.exports = function (config) {
@@ -29,6 +29,7 @@ module.exports = function (config) {
             { pattern: "target/test-classes/test-main.js" },
             { pattern: "target/test-classes/**/*.js", included: false },
             { pattern: "target/compiled/**/*.js", included: false },
+            { pattern: "target/compiled/templates/openam/ReturnToLoginTemplate.html", included: false },
             { pattern: "target/dependencies/libs/**/*.js", included: false },
             { pattern: "node_modules/chai/chai.js", included: false },
             { pattern: "node_modules/sinon-chai/lib/sinon-chai.js", included: false }
