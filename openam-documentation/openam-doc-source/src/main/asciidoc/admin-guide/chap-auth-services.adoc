@@ -5443,36 +5443,21 @@ Earlier versions treated an absent setting as permission to redirect anywhere, w
 Restoring the old behaviour restores all of it. With the property set and the list empty, OpenAM accepts any `http` or `https` `goto` URL, including a protocol relative one such as `//www.example.net/` and one whose real host hides behind a user information component, such as `\https://openam.example.com@www.example.net/`. Populating the list is the better answer; treat the property as a way to keep an upgrade moving, not as a setting to leave in place.
 ====
 
-The URL whitelisting and pattern matching follow the wildcard rules as specified in xref:chap-authz-policy.adoc#policy-patterns-wildcards["Specifying Resource Patterns with Wildcards"].
+The Validation Service accepts exact URLs and URL patterns. See xref:chap-authz-policy.adoc#policy-patterns-wildcards["Specifying Resource Patterns with Wildcards"] for the wildcard syntax.
 
-Here are some general examples of URL pattern matching:
+* When a URL or pattern omits the port, OpenAM uses the default for its scheme. For HTTP it uses port `80` and for HTTPS it uses port `443`. Both `\https://app.example.com/reports` and `\https://app.example.com:443/reports` match `+https://*.example.com/*+`.
 
-* If no port is specified, `\http://www.example.com` canonicalizes to `\http://www.example.com:80` and `\https://www.example.com` canonicalizes to `\http://www.example.com:443`.
+* Wildcards in the scheme, host, and port match within those parts of the URL. For example, `+http*://*.com/*+` matches `\http://www.example.com/hello/world` and `\https://www.example.com/hello`.
 
-* A wildcard before "://" only matches up to "://"
+* In the path, `+*+` can match multiple segments and `+-*-+` matches a single segment. For example, `+https://app.example.com/*+` matches `\https://app.example.com/reports/weekly`.
 +
-For example, `http*://*.com/*` matches `\http://www.example.com/hello/world` and `\https://www.example.com/hello`.
+For the site root, `\https://app.example.com` and `\https://app.example.com/` both match the exact entry `\https://app.example.com/` and the pattern `+https://app.example.com/*+`. For a nonempty path, an exact entry distinguishes `/reports` from `/reports/`.
 
-* A wildcard between "://" and ":" matches up to ":"
+* The path wildcard stops at the query separator `?`. Use `+https://*.example.com/*+` for URLs without a query string, such as `\https://app.example.com/reports`.
 +
-For example, `\http://*:85` matches `\http://www.example.com:85`.
-
-* A wildcard between ":" and "/" only matches up to the first "/"
+Use a separate entry `+https://*.example.com/*?*+` for URLs with a query string, such as `\https://app.example.com/reports?view=weekly`. This pattern also accepts an empty query string, as in `\https://app.example.com/reports?`.
 +
-For example, `http://www.*:*/` matches `\http://www.example.com:80`. In another example, `http://www.example.com:*` matches `http://ww.example.com:[any port]` and `http://www.example.com:[any port]/`, but nothing more.
-
-* A wildcard after "/" matches anything, depending on whether it is single-level or a wildcard appropriately.
-+
-For example, `\https://www.example.com/*` matches `\https://www.example.com:443/foo/bar/baz/me`
-
-* If you do not use any wildcards, OpenAM exactly matches the string, so `\http://www.example.com` only matches `\http://www.example.com`, but NOT `\http://www.example.com/` (trailing slash).
-+
-If you put the wildcard after the path, OpenAM expects a path (even if it is blank), so `\http://www.example.com/*` matches `\http://www.example.com/` and `\http://www.example.com/foo/bar/baz.html`, but NOT `\http://www.example.com`.
-
-* `http://www.example.com:*/` matches `\http://www.example.com/`, which also canonicalizes to `\http://www.example.com:80/`.
-
-* `https://www.example.com:*/` matches `\https://www.example.com/`, which also canonicalizes to `\https://www.example.com:443/`.
-
+Both patterns match only the default HTTPS port. To allow other ports as well, use `+https://*.example.com:*/*+` and `+https://*.example.com:*/*?*+`.
 
 
 [#redirection-url-precedence]

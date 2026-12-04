@@ -12,7 +12,7 @@
   information: "Portions copyright [year] [name of copyright owner]".
  
   Copyright 2017 ForgeRock AS.
-  Portions Copyright 2024-2025 3A Systems LLC.
+  Portions Copyright 2024-2026 3A Systems, LLC.
 ////
 
 :figure-caption!:
@@ -557,34 +557,34 @@ To edit an entry, click the Edit icon in the row containing the attribute, or cl
 
 Resource patterns can specify an individual URL or resource name to protect. Alternatively, a resource pattern can match URLs or resource names by using wildcards.
 
-* The wildcards you can use are `*` and `-*-`.
+* The wildcards you can use are `+*+` and `+-*-+`.
 +
 These wildcards can be used throughout resource patterns to match URLs or resource names. For a resource pattern used to match URLs, wildcards can be employed to match the scheme, host, port, path, and query string of a resource.
 +
 
-** When used within the path segment of a resource, the wildcard `*` matches multiple path segments.
+** When used within the path segment of a resource, the wildcard `+*+` matches multiple path segments.
 +
-For example, `\http://www.example.com/*` matches `\http://www.example.com/`, `\http://www.example.com/index.html`, and also `\http://www.example.com/company/images/logo.png`.
+For example, `+http://www.example.com/*+` matches `\http://www.example.com/`, `\http://www.example.com/index.html`, and also `\http://www.example.com/company/images/logo.png`.
 
-** When used within the path segment of a resource, the wildcard `-*-` will only match a single path segment.
+** When used within the path segment of a resource, the wildcard `+-*-+` will only match a single path segment.
 +
-For example, `\http://www.example.com/-*-` matches `\http://www.example.com/index.html` but does not match `\http://www.example.com/company/resource.html` or `\http://www.example.com/company/images/logo.png`.
+For example, `+http://www.example.com/-*-+` matches `\http://www.example.com/index.html` but does not match `\http://www.example.com/company/resource.html` or `\http://www.example.com/company/images/logo.png`.
 
 
 * Wildcards do not match `?`. You must explicitly add patterns to match URLs with query strings.
 +
 
-** When matching URLs sent from a web policy or J2EE agent, an asterisk (***) used at the end of a pattern after a `?` character matches one or more characters, not zero or more characters.
+** When matching URLs sent from a web policy or J2EE agent, an asterisk (`+*+`) used at the end of a pattern after a `?` character matches one or more characters, not zero or more characters.
 +
-For example, `\http://www.example.com/*?*` matches `\http://www.example.com/users?_action=create`, but not `\http://www.example.com/users?`.
+For example, `+http://www.example.com/*?*+` matches `\http://www.example.com/users?_action=create`, but not `\http://www.example.com/users?`.
 +
-To match everything under `\http://www.example.com/` specify three patterns, one for `\http://www.example.com/*`, one for `\http://www.example.com/*?`, and one for `\http://www.example.com/*?*`.
+To match everything under `\http://www.example.com/` specify three patterns, one for `+http://www.example.com/*+`, one for `+http://www.example.com/*?+`, and one for `+http://www.example.com/*?*+`.
 
-** When matching resources by using the `policies?_action=evaluate` REST endpoint, an asterisk (***) used at the end of a pattern after a `?` character matches zero or more characters.
+** When matching resources by using the `policies?_action=evaluate` REST endpoint, an asterisk (`+*+`) used at the end of a pattern after a `?` character matches zero or more characters.
 +
-For example, `\http://www.example.com/*?*` matches `\http://www.example.com/users?_action=create`, as well as `\http://www.example.com/users?`.
+For example, `+http://www.example.com/*?*+` matches `\http://www.example.com/users?_action=create`, as well as `\http://www.example.com/users?`.
 +
-To match everything under `\http://www.example.com/` specify two patterns, one for `\http://www.example.com/*`, one for `\http://www.example.com/*?*`.
+To match everything under `\http://www.example.com/` specify two patterns, one for `+http://www.example.com/*+`, one for `+http://www.example.com/*?*+`.
 
 
 * When defining patterns to match URLs with query strings, OpenAM sorts the query string field-value pairs alphabetically by field name when normalizing URLs before checking whether a policy matches. Therefore the query string `?subject=SPBnfm+t5PlP+ISyQhVlplE22A8=&action=get` is equivalent to the query string `?action=get&subject=SPBnfm+t5PlP+ISyQhVlplE22A8=`.
@@ -597,13 +597,13 @@ For example, `\http://www.example.com//path/`, and `\http://www.example.com/path
 
 * Wildcards can be used to match protocols, host names, and port numbers.
 +
-For example, `*://*:*/*` matches `\http://www.example.com:80/index.html`, `\https://www.example.com:443/index.html`, and `\http://www.example.net:8080/index.html`.
+For example, `+*://*:*/*+` matches `\http://www.example.com:80/index.html`, `\https://www.example.com:443/index.html`, and `\http://www.example.net:8080/index.html`.
 +
-When a port number is not explicitly specified, then the default port number is implied. Therefore `\http://www.example.com/*` is the same as `\http://www.example.com:80/*`, and `\https://www.example.com/*` is the same as `\https://www.example.com:443/*`.
+When a port number is not explicitly specified, then the default port number is implied. Therefore `+http://www.example.com/*+` is the same as `+http://www.example.com:80/*+`, and `+https://www.example.com/*+` is the same as `+https://www.example.com:443/*+`.
 
 * Wildcards cannot be escaped.
 
-* Do not mix `*` and `-*-` in the same pattern.
+* Do not mix `+*+` and `+-*-+` in the same pattern.
 
 * By default, comparisons are not case sensitive. The delimiter, wildcards and case sensitivity are configurable. To see examples of other configurations, in the OpenAM Console, navigate to Configure > Global Services, click Policy Configuration, and scroll to Resource Comparator.
 
