@@ -20,6 +20,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.iplanet.am.sdk.remote.DirectoryManagerIF;
 import com.sun.identity.entity.EntityObjectIF;
+import com.sun.identity.shared.jaxrpc.GoldenReplay;
 import com.sun.identity.shared.jaxrpc.golden.GoldenCase;
 import com.sun.identity.shared.jaxrpc.golden.GoldenCases;
 import com.sun.identity.sm.jaxrpc.SMSObjectIF;
@@ -35,9 +36,10 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import org.testng.annotations.AfterClass;
 import org.testng.annotations.BeforeClass;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
-public class CoreGoldenCasesTest {
+public class CoreGoldenCasesTest extends GoldenReplay {
 
     private static final List<Class<?>> CORE_INTERFACES =
             Arrays.asList(SMSObjectIF.class, DirectoryManagerIF.class, EntityObjectIF.class);
@@ -55,6 +57,16 @@ public class CoreGoldenCasesTest {
     public void restoreLocale() {
         Locale.setDefault(savedLocale);
         ResourceBundle.clearCache();
+    }
+
+    @DataProvider
+    public Object[][] coreCases() throws Exception {
+        return cases(308, CoreGoldenCases::forInterface, CORE_INTERFACES.toArray(new Class<?>[0]));
+    }
+
+    @Test(dataProvider = "coreCases")
+    public void replaysRecordedRiResponse(GoldenCase golden, int status) throws Exception {
+        assertReplays(golden, status);
     }
 
     @Test
