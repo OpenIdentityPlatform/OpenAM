@@ -572,20 +572,46 @@ public class DeviceCodeVerificationResourceCsrfTest {
 
     @Test
     public void firstLoginReturnsToTheRealmWithoutAllocatingAContinuation() throws Exception {
-        givenARequestTo(ENDPOINT + "?realm=%2Fchild&acr_values=device&ui_locales=en");
+        String advertised = ENDPOINT + "?realm=%2Fchild&acr_values=device&ui_locales=en";
+        givenARequestTo(advertised);
+        when(providerSettingsFactory.isConfiguredVerificationAddress(URI.create(advertised))).thenReturn(true);
+        when(baseUrlProvider.getRootURL(servletRequest)).thenReturn("https://openam.example.com:8443/openam");
         when(o2request.getParameter("realm")).thenReturn("/child");
         doThrow(new ResourceOwnerAuthenticationRequired(URI.create("https://login.example.com/")))
                 .when(resourceOwnerSessionValidator).requireSessionForDeviceForm(eq(o2request), any(URI.class));
         resource.userCodeForm();
 
         ArgumentCaptor<Supplier<String>> target = ArgumentCaptor.forClass(Supplier.class);
-        verify(o2request).setLoginUrls(eq("http://openam.example.com:8080/openam/UI/Login"), target.capture());
+        verify(o2request).setLoginUrls(eq("https://openam.example.com:8443/openam/UI/Login"), target.capture());
         Reference address = new Reference(target.getValue().get());
+        assertThat(address.getHostIdentifier()).isEqualTo("https://openam.example.com:8443");
         assertThat(address.getQueryAsForm().getFirstValue("realm")).isEqualTo("/child");
+        assertThat(address.getQueryAsForm().getFirstValue("acr_values")).isEqualTo("device");
         assertThat(address.getQueryAsForm().getFirstValue("ui_locales")).isEqualTo("en");
         assertThat(address.getQueryAsForm().getFirstValue("device_flow")).isNull();
         verify(servletRequest, never()).getSession();
         verify(continuations, never()).create(any(Token.class));
+    }
+
+    @DataProvider
+    public Object[][] verificationFormOrigins() {
+        return new Object[][] {
+            {"http://openam.example.com:8080", "https://openam.example.com:8443"},
+            {"https://openam.example.com:8080", "https://openam.example.com:8080"}
+        };
+    }
+
+    @Test(dataProvider = "verificationFormOrigins")
+    public void formBehindTlsProxyUsesHttpsForXui(String advertisedOrigin, String expectedOrigin) throws Exception {
+        String path = "/openam/oauth2/device/user?realm=%2F&ui_locales=en";
+        givenARequestTo("http://openam.example.com:8080" + path);
+        when(providerSettingsFactory.isConfiguredVerificationAddress(URI.create(advertisedOrigin + path)))
+                .thenReturn(true);
+        when(baseUrlProvider.getRootURL(servletRequest)).thenReturn("https://openam.example.com:8443/openam");
+
+        assertThat(resource.userCodeForm()).isSameAs(page);
+        assertThat(renderedFormDataModel()).containsEntry("baseUrl", expectedOrigin + "/openam")
+                .containsEntry("secureFormUrl", expectedOrigin + path);
     }
 
     @DataProvider

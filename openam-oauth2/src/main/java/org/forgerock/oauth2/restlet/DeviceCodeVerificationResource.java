@@ -212,8 +212,7 @@ public class DeviceCodeVerificationResource extends ConsentRequiredResource {
             }
         }
         addRequestParamsFromDeviceCode(restletRequest, deviceCode);
-        if (shared != null && ("https".equalsIgnoreCase(shared.getScheme())
-                || !"https".equalsIgnoreCase(new Reference(getRootUrl(request)).getScheme()))) {
+        if (shared != null && preservesHttps(new Reference(getRootUrl(request)), shared)) {
             String root = deploymentRoot(shared);
             if (!root.equals(getRootUrl(request))) {
                 sharedFormRoot = root;
@@ -703,7 +702,8 @@ public class DeviceCodeVerificationResource extends ConsentRequiredResource {
         Reference canonical = publicFormAddress(rootUrl);
         Reference observed = receivedFormAddress(canonical);
         if (!observed.equals(canonical)) {
-            if (providerSettingsFactory.isConfiguredVerificationAddress(observed.toUri())) {
+            if (preservesHttps(canonical, observed)
+                    && providerSettingsFactory.isConfiguredVerificationAddress(observed.toUri())) {
                 return observed;
             }
             if ("http".equalsIgnoreCase(observed.getScheme())) {
@@ -715,6 +715,11 @@ public class DeviceCodeVerificationResource extends ConsentRequiredResource {
             }
         }
         return canonical;
+    }
+
+    private static boolean preservesHttps(Reference realmAddress, Reference formAddress) {
+        return !"https".equalsIgnoreCase(realmAddress.getScheme())
+                || "https".equalsIgnoreCase(formAddress.getScheme());
     }
 
     private Reference publicFormAddress(String rootUrl) {
