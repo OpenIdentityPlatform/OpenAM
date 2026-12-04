@@ -5421,9 +5421,9 @@ When you set this property to `true` for your OpenAM servers, users can potentia
 
 OpenAM redirects the user to the URL specified in the `goto` and `gotoOnFail` query string parameters supplied to the authentication interface in the login URL. You protect against phishing attacks through open redirect by specifying a list of valid URL resources using the Validation Service.
 
-OpenAM only redirects a user if the `goto` and `gotoOnFail` URL matches any of the resources specified in this setting.
+Configure entries that match the absolute return URLs for applications outside the OpenAM deployment, including applications that share an OpenAM origin.
 
-If no setting is present, OpenAM accepts only URLs that point back at the OpenAM server itself: a relative URL always, and an absolute one when it names one of the origins the server answers on. Those are the origin the container reports for the incoming request, the URL OpenAM was installed under, and - when the realm's Base URL Source service is set to `Fixed value` or `Extension class` - the base URL it yields. A deployment behind a TLS terminating reverse proxy whose container is not configured with the published scheme, host and port should pin one of those so that the published origin is recognized.
+By default, OpenAM accepts a relative URL without a list entry. It also accepts an absolute URL without an entry when the URL has a recognized OpenAM origin and its path is within the OpenAM deployment context. Recognized origins include the origin the container reports for the incoming request, the URL OpenAM was installed under, and - when the realm's Base URL Source service is set to `Fixed value` or `Extension class` - the base URL it yields. A deployment behind a TLS terminating reverse proxy whose container is not configured with the published scheme, host and port should pin one of those so that the published origin is recognized.
 
 [IMPORTANT]
 ====
@@ -5438,7 +5438,7 @@ Origins are compared by scheme, host and port, and the host has to be one that c
 
 [NOTE]
 ====
-Earlier versions treated an absent setting as permission to redirect anywhere, which made an unconfigured realm usable as an open redirect. If an existing deployment relies on cross domain `goto` URLs and cannot populate this list right away, set the advanced server property `org.openidentityplatform.openam.auth.goto.allowAnyUrlWithoutWhitelist` to `true` to restore the old behaviour. The property only decides what an *empty* list means: once this list is populated it is authoritative regardless of the property, and so is a list OpenAM could not read at all. Where the configuration store cannot be reached, nothing is known about what the realm allows, so the `goto` URL is held to the same rule as an unconfigured realm - relative URLs, and absolute ones naming an origin this server answers on - whatever the property is set to.
+Earlier versions treated an absent setting as permission to redirect anywhere, which made an unconfigured realm usable as an open redirect. If an existing deployment relies on cross domain `goto` URLs and cannot populate this list right away, set the advanced server property `org.openidentityplatform.openam.auth.goto.allowAnyUrlWithoutWhitelist` to `true` to restore the old behaviour. The property only decides what an *empty* list means: once this list is populated it is authoritative regardless of the property, and so is a list OpenAM could not read at all. If OpenAM cannot read the configuration store, it accepts relative URLs and absolute URLs on a recognized OpenAM origin whose paths are within the OpenAM deployment context, regardless of the property value.
 
 Restoring the old behaviour restores all of it. With the property set and the list empty, OpenAM accepts any `http` or `https` `goto` URL, including a protocol relative one such as `//www.example.net/` and one whose real host hides behind a user information component, such as `\https://openam.example.com@www.example.net/`. Populating the list is the better answer; treat the property as a way to keep an upgrade moving, not as a setting to leave in place.
 ====

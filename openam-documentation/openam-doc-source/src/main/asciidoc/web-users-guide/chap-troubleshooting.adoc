@@ -71,7 +71,7 @@ Why does login succeed without returning me to the page protected by the web pol
 --
 When the agent sends a browser to OpenAM for login, it passes the originally requested URL in `goto`. OpenAM checks that destination against the Validation Service settings for the realm where the user signs in.
 
-Starting with OpenAM 16.1.4, the default for an empty list allows relative URLs and absolute URLs on a recognized OpenAM origin. For example, if OpenAM runs on `am.example.com` and the application runs on `app.example.com`, the application has a different origin even when both hosts share the session cookie domain `.example.com`.
+Starting with OpenAM 16.1.4, an empty list allows relative URLs by default. An absolute URL qualifies without a list entry only if it has a recognized OpenAM origin and a path within the OpenAM deployment context. For example, if OpenAM runs at `\https://am.example.com/openam`, add a matching realm entry for `\https://am.example.com/reports` because that application is outside `/openam`. An application on `app.example.com` also needs an entry because it has a different origin, even when both hosts share the session cookie domain `.example.com`.
 
 In the console, go to Realms > __Realm Name__ > Services and open Validation Service. If it is missing, click Add and select it. Under *Valid goto URL Resources*, add the destinations the agent sends and save. You can install the agent first. Configure the URLs before testing the browser's return to the application.
 

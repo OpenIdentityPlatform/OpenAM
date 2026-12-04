@@ -4628,7 +4628,7 @@ Valid goto URL Resources::
 Specifies the allowed absolute destinations for the `goto` and `gotoOnFail` parameters in the authentication realm. Enter exact URLs or patterns for the application pages users may return to after authentication. See xref:../admin-guide/chap-auth-services.adoc#configure-valid-goto-url-resources[Configuring Valid goto URL Resources] for wildcard rules and how OpenAM recognizes its own origins.
 
 +
-The realm uses the service schema default when it has no value of its own. The shipped default list is empty. Starting with OpenAM 16.1.4, an empty list allows relative URLs and absolute URLs on a recognized OpenAM origin by default. This check also applies when Validation Service has not been explicitly added to the realm.
+The realm uses the service schema default when it has no value of its own. The shipped default list is empty. Starting with OpenAM 16.1.4, the empty list allows relative URLs by default. An absolute URL qualifies without a list entry only if it has a recognized OpenAM origin and a path within the OpenAM deployment context. This check also applies when Validation Service has not been explicitly added to the realm.
 
 +
 `ssoadm` attribute: `openam-auth-valid-goto-resources`
