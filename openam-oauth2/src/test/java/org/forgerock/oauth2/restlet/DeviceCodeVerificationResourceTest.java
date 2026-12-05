@@ -38,6 +38,7 @@ import org.forgerock.oauth2.core.OAuth2RequestFactory;
 import org.forgerock.oauth2.core.ResourceOwner;
 import org.forgerock.oauth2.core.ResourceOwnerSessionValidator;
 import org.forgerock.oauth2.core.TokenStore;
+import org.forgerock.openam.cts.CTSPersistentStore;
 import org.forgerock.openam.oauth2.OAuth2Constants;
 import org.forgerock.openam.oauth2.OAuth2Utils;
 import org.forgerock.openam.services.baseurl.BaseURLProvider;
@@ -71,6 +72,7 @@ public class DeviceCodeVerificationResourceTest {
     @BeforeMethod
     public void setup() throws Exception {
         Request request = new Request();
+        request.setResourceRef("https://openam.example.org/openam/oauth2/device/user");
         OAuth2RequestFactory requestFactory = mock(OAuth2RequestFactory.class);
         o2request = mock(OAuth2Request.class);
         given(requestFactory.create(request)).willReturn(o2request);
@@ -107,7 +109,7 @@ public class DeviceCodeVerificationResourceTest {
                 baseURLProviderFactory, mock(OAuth2Representation.class), tokenStore, requestFactory,
                 authorizationService, providerSettingsFactory, mock(ExceptionHandler.class),
                 resourceOwnerSessionValidator, clientRegistrationStore, mock(OAuth2Utils.class),
-                mock(CsrfProtection.class)));
+                mock(CsrfProtection.class), mock(CTSPersistentStore.class)));
         doReturn(request).when(resource).getRequest();
         doReturn(new Response(request)).when(resource).getResponse();
         doReturn(templatesFromClasspathContext()).when(resource).getContext();

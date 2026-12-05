@@ -79,6 +79,15 @@ public class CodeVerificationFormTest {
         assertThat(urlArgsFor("SECOND-TOKEN")).as("urlArgs is the same for every user").isEqualTo(first);
     }
 
+    @Test
+    public void httpsDeploymentChecksBrowserTransportBeforeStartingTheDeviceUi() throws Exception {
+        String page = render("csrf", "https://am.example.com/openam/oauth2/device/user");
+        int upgrade = page.indexOf("location.replace(");
+        assertThat(upgrade).isGreaterThanOrEqualTo(0);
+        assertThat(upgrade).isLessThan(page.indexOf("data-main="));
+        assertThat(render("csrf")).doesNotContain("location.replace(");
+    }
+
     private static String urlArgsFor(String csrf) throws Exception {
         Matcher m = URL_ARGS.matcher(render(csrf));
         assertThat(m.find()).as("urlArgs is emitted").isTrue();
@@ -86,12 +95,17 @@ public class CodeVerificationFormTest {
     }
 
     private static String render(String csrf) throws Exception {
+        return render(csrf, null);
+    }
+
+    private static String render(String csrf, String secureFormUrl) throws Exception {
         Configuration cfg = new Configuration();
         cfg.setClassForTemplateLoading(CodeVerificationFormTest.class, "/templates");
         Map<String, Object> model = new HashMap<>();
         model.put("csrf", csrf);
         model.put("realm", "/");
         model.put("baseUrl", "http://am.example.com/openam");
+        model.put("secureFormUrl", secureFormUrl);
         StringWriter out = new StringWriter();
         cfg.getTemplate("CodeVerificationForm.ftl").process(model, out);
         return out.toString();

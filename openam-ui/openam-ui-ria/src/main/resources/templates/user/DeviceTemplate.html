@@ -29,7 +29,7 @@
 
                 <div class="form-group">
                     <label class="sr-only" for="deviceUserCode">{{t 'form.code'}}</label>
-                    <input type="text" name="user_code" id="deviceUserCode" required class="form-control input-lg" placeholder="{{t 'form.code'}}">
+                    <input type="text" name="user_code" id="deviceUserCode" {{#if userCode}}value="{{userCode}}" readonly{{/if}} required class="form-control input-lg" placeholder="{{t 'form.code'}}">
                 </div>
 
                 <div class="form-group">

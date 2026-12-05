@@ -37,6 +37,7 @@ import com.sun.identity.authentication.AuthContext;
 import freemarker.template.Configuration;
 import freemarker.template.Template;
 import org.forgerock.oauth2.core.exceptions.BadRequestException;
+import com.sun.identity.authentication.util.ISAuthConstants;
 import org.forgerock.oauth2.core.exceptions.InteractionRequiredException;
 import org.forgerock.oauth2.core.exceptions.ResourceOwnerAuthenticationRequired;
 import org.forgerock.oauth2.core.exceptions.ServerException;
@@ -45,6 +46,7 @@ import org.forgerock.openam.oauth2.ClientCredentialsReader;
 import org.forgerock.openam.oauth2.OpenAMAuthenticationMethod;
 import org.forgerock.openidconnect.ClientDAO;
 import org.restlet.Request;
+import org.restlet.data.Method;
 import org.restlet.data.Reference;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
@@ -164,6 +166,76 @@ public class ResourceOwnerSessionValidatorTest {
     }
 
     @Test
+    public void deviceLoginUsesThePublicHttpsAddressBehindATlsProxy() throws Exception {
+        mockRequestRef();
+        mockSSOToken(NO_SESSION_TOKEN);
+        String returnUrl = "https://am.example.org:8443/sso/oauth2/device/user?realm=%2F";
+        given(mockOAuth2Request.getDefaultLoginUrl()).willReturn("https://am.example.org:8443/sso/UI/Login");
+        given(mockOAuth2Request.getLoginReturnUrl()).willReturn(returnUrl);
+
+        URI login = expectThrows(ResourceOwnerAuthenticationRequired.class,
+                () -> resourceOwnerSessionValidator.requireSessionForDeviceVerification(mockOAuth2Request)).getRedirectUri();
+
+        assertEquals(login.getScheme(), "https");
+        assertEquals(login.getAuthority(), "am.example.org:8443");
+        assertEquals(login.getPath(), "/sso/UI/Login");
+        assertEquals(new Reference(login).getQueryAsForm().getFirstValue("goto"), returnUrl);
+    }
+
+    @Test
+    public void customLoginReceivesAnAbsoluteReturnUrlForASharedDeviceForm() throws Exception {
+        mockRequestRef();
+        mockSSOToken(NO_SESSION_TOKEN);
+        mockCustomLoginUrlTemplate("https://login.example.org/?goto=${goto}");
+        given(mockOAuth2Request.getDefaultLoginUrl()).willReturn("https://verify.example.org/openam/UI/Login");
+        given(mockOAuth2Request.getLoginReturnUrl()).willReturn("/openam/oauth2/device/user?realm=%2F&ui_locales=en");
+
+        URI login = expectThrows(ResourceOwnerAuthenticationRequired.class,
+                () -> resourceOwnerSessionValidator.requireSessionForDeviceVerification(mockOAuth2Request)).getRedirectUri();
+
+        assertEquals(new Reference(login).getQueryAsForm().getFirstValue("goto"),
+                "https://verify.example.org/openam/oauth2/device/user?realm=%2F&ui_locales=en");
+    }
+
+    @Test
+    public void deviceFormShouldRequireLoginWithoutASession() throws Exception {
+        mockRequestRef();
+        mockSSOToken(NO_SESSION_TOKEN);
+        mockCustomLoginUrlTemplate("https://login.example.org/?goto=${goto}");
+
+        ResourceOwnerAuthenticationRequired login = expectThrows(ResourceOwnerAuthenticationRequired.class,
+                () -> resourceOwnerSessionValidator.requireSessionForDeviceVerification(mockOAuth2Request));
+        assertEquals(login.getRedirectUri().getHost(), "login.example.org");
+        assertEquals(login.getRedirectUri().getQuery(), "goto=" + restletRequest.getResourceRef());
+    }
+
+    @Test(expectedExceptions = ResourceOwnerAuthenticationRequired.class)
+    public void deviceFormShouldRequireLoginWithAnExpiredSession() throws Exception {
+        mockRequestRef();
+        mockSSOToken(ACTIVE_SESSION_TOKEN);
+
+        resourceOwnerSessionValidator.requireSessionForDeviceVerification(mockOAuth2Request);
+    }
+
+    @Test(expectedExceptions = ResourceOwnerAuthenticationRequired.class)
+    public void deviceFormShouldRequireLoginWithASessionFromAnotherRealm() throws Exception {
+        mockRequestRef();
+        mockSSOToken(ACTIVE_SESSION_TOKEN);
+        mockSSOTokenValid(ACTIVE_SESSION_TOKEN);
+        given(ACTIVE_SESSION_TOKEN.getProperty("Organization")).willReturn("o=other");
+
+        resourceOwnerSessionValidator.requireSessionForDeviceVerification(mockOAuth2Request);
+    }
+
+    @Test
+    public void deviceFormShouldAcceptARealmSessionBeforeTheClientIsKnown() throws Exception {
+        mockSSOToken(ACTIVE_SESSION_TOKEN);
+        mockSSOTokenValid(ACTIVE_SESSION_TOKEN);
+
+        resourceOwnerSessionValidator.requireSessionForDeviceVerification(mockOAuth2Request);
+    }
+
+    @Test
     public void shouldForceReauthenticationWhenLoginPromptIsPresent() throws Exception {
 
         //Given
@@ -258,6 +330,43 @@ public class ResourceOwnerSessionValidatorTest {
 
         // Then
         assertTrue(loginUri.getQuery().contains("service=" + service));
+    }
+
+    @Test
+    public void deviceLoginShouldCompleteTheMappedChainAndRecordItsAcr() throws Exception {
+        mockRequestRef();
+        mockSSOToken(ACTIVE_SESSION_TOKEN);
+        mockSSOTokenValid(ACTIVE_SESSION_TOKEN);
+        mockRequestAcrValues("device");
+        mockAcrValuesMap(Collections.singletonMap("device",
+                new OpenAMAuthenticationMethod("DeviceChain", AuthContext.IndexType.SERVICE)));
+        given(ACTIVE_SESSION_TOKEN.getProperty(ISAuthConstants.SERVICE)).willReturn("DefaultChain");
+
+        ResourceOwnerAuthenticationRequired login = expectThrows(ResourceOwnerAuthenticationRequired.class,
+                () -> resourceOwnerSessionValidator.requireSessionForDeviceVerification(mockOAuth2Request, "device"));
+        assertTrue(login.getRedirectUri().getQuery().contains("service=DeviceChain"));
+        assertThat(login.getRedirectUri().getQuery()).doesNotContain("ForceAuth");
+
+        given(ACTIVE_SESSION_TOKEN.getProperty(ISAuthConstants.SERVICE)).willReturn("DeviceChain");
+        resourceOwnerSessionValidator.requireSessionForDeviceVerification(mockOAuth2Request, "device");
+        assertEquals(restletRequest.getAttributes().get("acr"), "device");
+    }
+
+    @Test
+    public void customLoginReceivesForceAuthWhenTheConfirmationSessionNoLongerMatches() throws Exception {
+        mockRequestRef();
+        restletRequest.setMethod(Method.POST);
+        mockSSOToken(ACTIVE_SESSION_TOKEN);
+        mockSSOTokenValid(ACTIVE_SESSION_TOKEN);
+        mockRequestAcrValues("device");
+        mockAcrValuesMap(Collections.singletonMap("device",
+                new OpenAMAuthenticationMethod("DeviceChain", AuthContext.IndexType.SERVICE)));
+        given(ACTIVE_SESSION_TOKEN.getProperty(ISAuthConstants.SERVICE)).willReturn("DefaultChain");
+        mockCustomLoginUrlTemplate("https://login.example.org/?acr=${acrValues}<#if forceAuth>&ForceAuth=true</#if>");
+
+        ResourceOwnerAuthenticationRequired login = expectThrows(ResourceOwnerAuthenticationRequired.class,
+                () -> resourceOwnerSessionValidator.requireSessionForDeviceVerification(mockOAuth2Request, "device", true));
+        assertEquals(login.getRedirectUri().getQuery(), "acr=device&ForceAuth=true");
     }
 
     @Test
@@ -410,9 +519,7 @@ public class ResourceOwnerSessionValidatorTest {
     }
 
     private void mockAcrValuesMap(Map<String, AuthenticationMethod> mapping) throws Exception {
-        final OAuth2ProviderSettings mockSettings = mock(RealmOAuth2ProviderSettings.class);
-        given(mockProviderSettingsFactory.get(mockOAuth2Request)).willReturn(mockSettings);
-        given(mockSettings.getAcrMapping()).willReturn(mapping);
+        given(providerSettings.getAcrMapping()).willReturn(mapping);
     }
 
     private void mockCustomLoginUrlTemplate(String customLoginUrlTemplate) throws ServerException, IOException {
