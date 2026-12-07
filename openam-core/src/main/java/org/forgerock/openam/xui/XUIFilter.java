@@ -13,7 +13,7 @@
  * Header, with the fields enclosed by brackets [] replaced by your own identifying
  * information: "Portions copyright [year] [name of copyright owner]".
  *
- * Portions copyright 2025 3A Systems LLC.
+ * Portions Copyright 2025-2026 3A Systems, LLC.
  */
 
 package org.forgerock.openam.xui;
@@ -28,13 +28,17 @@ import jakarta.servlet.ServletResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
+import com.sun.identity.authentication.util.ISAuthConstants;
 import com.sun.identity.shared.Constants;
 import com.sun.identity.shared.debug.Debug;
 import com.sun.identity.sm.ServiceSchemaManager;
 import com.google.common.annotations.VisibleForTesting;
+import org.apache.hc.core5.net.WWWFormCodec;
 import org.forgerock.guice.core.InjectorHolder;
+import org.forgerock.openam.utils.StringUtils;
 import org.owasp.esapi.ESAPI;
 import org.owasp.esapi.errors.EncodingException;
 
@@ -94,7 +98,7 @@ public class XUIFilter implements Filter {
         if (xuiState.isXUIEnabled() && request.getRequestURI() != null) {
             String query = request.getQueryString();
             if (request.getRequestURI().contains("UI/Logout")) {
-                sendRedirect(response, xuiBasePath, query, LOGOUT_PATH);
+                sendRedirect(response, xuiBasePath, query, getLogoutPath(request, query));
             } else if (request.getRequestURI().contains("idm/EndUser")) {
                 sendRedirect(response, xuiBasePath, query, PROFILE_PAGE_PATH);
             } else {
@@ -111,6 +115,20 @@ public class XUIFilter implements Filter {
         } else {
             chain.doFilter(servletRequest, servletResponse);
         }
+    }
+
+    private String getLogoutPath(HttpServletRequest request, String query) throws IOException {
+        String gotoUrl = request.getParameter(ISAuthConstants.GOTO_PARAM);
+        if (StringUtils.isEmpty(gotoUrl)) {
+            return LOGOUT_PATH;
+        }
+        // An '&' in the fragment hides the startup query (including locale) from the Commons router.
+        if (query != null && WWWFormCodec.parse(query, StandardCharsets.UTF_8).stream()
+                .anyMatch(param -> ISAuthConstants.GOTO_PARAM.equals(param.getName()))) {
+            return LOGOUT_PATH + "goto";
+        }
+        // A form-body destination is only available to XUI if the filter passes it along.
+        return LOGOUT_PATH + "goto=" + StringUtils.encodeURIComponent(gotoUrl, "UTF-8");
     }
 
     private void sendRedirect(HttpServletResponse response, String xuiBasePath, String queryString, String xuiHash)

@@ -13,7 +13,7 @@
  * Header, with the fields enclosed by brackets [] replaced by your own identifying
  * information: "Portions copyright [year] [name of copyright owner]".
  *
- * Portions copyright 2025 3A Systems LLC.
+ * Portions Copyright 2025-2026 3A Systems, LLC.
  */
 package org.forgerock.openam.xui;
 
@@ -134,6 +134,38 @@ public class XUIFilterTest {
         ArgumentCaptor<String> captor = ArgumentCaptor.forClass(String.class);
         verify(responseLogout).sendRedirect(captor.capture());
         assertThat(captor.getValue()).isEqualTo(CONTEXT + xuiBasePath + xuiLogoutHash);
+    }
+
+    @Test
+    public void logoutPreservesLongGotoAndStartupParametersInQuery() throws Exception {
+        String state = "a".repeat(4300);
+        String destination = "https://app.example.com/search?q=a+b&path=%2F&state=" + state + "#results";
+        String encoded = "https%3A%2F%2Fapp.example.com%2Fsearch%3Fq%3Da%2Bb%26path%3D%252F%26state%3D"
+                + state + "%23results";
+        String query = "realm=%2Fstaff&goto=" + encoded + "&locale=fr";
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        HttpServletResponse response = mock(HttpServletResponse.class);
+        when(request.getRequestURI()).thenReturn("/UI/Logout");
+        when(request.getQueryString()).thenReturn(query);
+        when(request.getParameter("goto")).thenReturn(destination);
+
+        filter.doFilter(request, response, mock(FilterChain.class));
+
+        verify(response).sendRedirect(CONTEXT + "/XUI?" + query + "#logout/goto");
+    }
+
+    @Test
+    public void logoutPreservesFormGotoAndQueryLocale() throws Exception {
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        HttpServletResponse response = mock(HttpServletResponse.class);
+        when(request.getMethod()).thenReturn("POST");
+        when(request.getRequestURI()).thenReturn("/UI/Logout");
+        when(request.getQueryString()).thenReturn("locale=fr");
+        when(request.getParameter("goto")).thenReturn("/app/");
+
+        filter.doFilter(request, response, mock(FilterChain.class));
+
+        verify(response).sendRedirect(CONTEXT + "/XUI?locale=fr#logout/goto=%2Fapp%2F");
     }
 
     @Test
