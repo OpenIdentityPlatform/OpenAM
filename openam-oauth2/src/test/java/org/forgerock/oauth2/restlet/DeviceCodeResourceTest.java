@@ -29,6 +29,8 @@ import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.testng.Assert.assertEquals;
 
+import jakarta.servlet.http.HttpServletRequest;
+import java.util.Map;
 import org.forgerock.oauth2.core.ClientRegistrationStore;
 import org.forgerock.oauth2.core.DeviceCode;
 import org.forgerock.oauth2.core.OAuth2ProviderSettings;
@@ -38,8 +40,12 @@ import org.forgerock.oauth2.core.OAuth2RequestFactory;
 import org.forgerock.oauth2.core.TokenStore;
 import org.forgerock.openam.oauth2.OAuth2Utils;
 import org.forgerock.openam.rest.representations.JacksonRepresentationFactory;
+import org.forgerock.openam.rest.jakarta.servlet.internal.ServletCall;
+import org.forgerock.openam.services.baseurl.BaseURLProvider;
 import org.forgerock.openam.services.baseurl.BaseURLProviderFactory;
-import org.restlet.Request;
+import org.mockito.ArgumentCaptor;
+import org.restlet.data.Reference;
+import org.restlet.engine.adapter.HttpRequest;
 import org.restlet.representation.EmptyRepresentation;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.DataProvider;
@@ -55,33 +61,63 @@ public class DeviceCodeResourceTest {
     private DeviceCodeResource resource;
     private OAuth2Request o2request;
     private TokenStore tokenStore;
+    private DeviceCode issuedCode;
+    private OAuth2ProviderSettings providerSettings;
+    private BaseURLProviderFactory baseUrls;
+    private JacksonRepresentationFactory representations;
 
     @BeforeMethod
     public void setUp() throws Exception {
-        Request request = mock(Request.class);
+        HttpRequest request = mock(HttpRequest.class);
+        ServletCall call = mock(ServletCall.class);
+        given(call.getRequest()).willReturn(mock(HttpServletRequest.class));
+        given(request.getHttpCall()).willReturn(call);
+        baseUrls = mock(BaseURLProviderFactory.class);
+        representations = mock(JacksonRepresentationFactory.class);
         o2request = mock(OAuth2Request.class);
         tokenStore = mock(TokenStore.class);
         OAuth2RequestFactory requestFactory = mock(OAuth2RequestFactory.class);
         OAuth2ProviderSettingsFactory providerSettingsFactory = mock(OAuth2ProviderSettingsFactory.class);
-        OAuth2ProviderSettings providerSettings = mock(OAuth2ProviderSettings.class);
+        providerSettings = mock(OAuth2ProviderSettings.class);
         OAuth2Utils oAuth2Utils = mock(OAuth2Utils.class);
 
         given(requestFactory.create(request)).willReturn(o2request);
         given(providerSettingsFactory.get(o2request)).willReturn(providerSettings);
         given(providerSettings.getVerificationUrl()).willReturn("https://am.example.com/oauth2/device/user");
+        issuedCode = mock(DeviceCode.class);
         given(tokenStore.createDeviceCode(any(), any(), anyString(), nullable(String.class),
                 anyString(), nullable(String.class), nullable(String.class), nullable(String.class),
                 nullable(String.class), nullable(String.class), nullable(Integer.class), nullable(String.class),
-                eq(o2request), nullable(String.class), nullable(String.class))).willReturn(mock(DeviceCode.class));
+                eq(o2request), nullable(String.class), nullable(String.class))).willReturn(issuedCode);
 
         given(o2request.getParameter("client_id")).willReturn("CLIENT_ID");
         given(o2request.getParameter("scope")).willReturn("openid");
         given(o2request.getParameter("response_type")).willReturn("token");
 
         resource = spy(new DeviceCodeResource(tokenStore, requestFactory, mock(ClientRegistrationStore.class),
-                providerSettingsFactory, mock(BaseURLProviderFactory.class), mock(ExceptionHandler.class),
-                mock(JacksonRepresentationFactory.class), oAuth2Utils));
+                providerSettingsFactory, baseUrls, mock(ExceptionHandler.class),
+                representations, oAuth2Utils));
         doReturn(request).when(resource).getRequest();
+    }
+
+    @Test
+    public void defaultVerificationUriShouldIdentifyTheIssuingRealmOnASharedHost() throws Exception {
+        given(providerSettings.getVerificationUrl()).willReturn("");
+        given(o2request.getParameter("realm")).willReturn("/partners/mobile");
+        given(issuedCode.getAcrValues()).willReturn("device other");
+        BaseURLProvider base = mock(BaseURLProvider.class);
+        given(baseUrls.get("/partners/mobile")).willReturn(base);
+        given(base.getRootURL(any(HttpServletRequest.class))).willReturn("https://shared.example/am");
+
+        resource.issueCode(new EmptyRepresentation());
+
+        ArgumentCaptor<Map> result = ArgumentCaptor.forClass(Map.class);
+        verify(representations).create(result.capture());
+        Reference uri = new Reference((String) result.getValue().get("verification_uri"));
+        assertEquals(uri.getHostDomain(), "shared.example");
+        assertEquals(uri.getPath(), "/am/oauth2/device/user");
+        assertEquals(uri.getQueryAsForm().getFirstValue("realm"), "/partners/mobile");
+        assertEquals(uri.getQueryAsForm().getFirstValue("acr_values"), "device other");
     }
 
     @DataProvider

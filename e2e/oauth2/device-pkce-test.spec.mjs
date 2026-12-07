@@ -12,12 +12,13 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  * Copyright 2026 Aravind Yedmala.
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 
 import { randomUUID } from "node:crypto";
 import { test, expect } from "@playwright/test";
 import { getAdminToken, PASSWORD } from "../common/openam-commons.mjs";
-import { SCOPE, createDevicePkceRealm, deleteDevicePkceRealm } from "../common/oauth2-fixtures.mjs";
+import { SCOPE, createDeviceRealm, deleteDeviceRealm } from "../common/oauth2-fixtures.mjs";
 
 // HTTP coverage for GHSA-h93p-35jm-rj83, part of #1223. Unlike the Java resource tests, these
 // assertions survive removal of Restlet and exercise challenge persistence through the token store.
@@ -100,7 +101,7 @@ test.describe("Device authorization PKCE over HTTP", () => {
     adminToken = await getAdminToken(request);
     expect(adminToken, "administrator authentication is required; security coverage must not silently skip").toBeTruthy();
     realm = `devicepkce${randomUUID().replaceAll("-", "")}`;
-    const fixture = await createDevicePkceRealm(adminToken, request, realm, CLIENT_ID, { username: USERNAME, password: PASSWORD });
+    const fixture = await createDeviceRealm(adminToken, request, realm, CLIENT_ID, { username: USERNAME, password: PASSWORD });
     ENDPOINT = fixture.oauthUrl;
     // Authenticate in the isolated realm; a root-realm session is not sufficient here.
     const authentication = await request.post(`${fixture.realmUrl}/authenticate`, {
@@ -115,7 +116,7 @@ test.describe("Device authorization PKCE over HTTP", () => {
   });
 
   test.afterAll(async ({ request }) => {
-    if (adminToken && realm) await deleteDevicePkceRealm(adminToken, request, realm, USERNAME);
+    if (adminToken && realm) await deleteDeviceRealm(adminToken, request, realm, USERNAME);
   });
 
   for (const method of ["bogus", "s256", "PLAIN", ""]) {

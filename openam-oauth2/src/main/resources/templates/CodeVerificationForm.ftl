@@ -31,6 +31,7 @@
   pageData = {
       <#if locale??>locale: "${locale?js_string}",</#if>
       <#if errorCode??>errorCode: "${errorCode?js_string}",</#if>
+      <#if userCode??>userCode: "${userCode?js_string}",</#if>
       <#if csrf??>csrf: "${csrf?js_string}",</#if>
       realm : "${realm?js_string}",
       baseUrl : "${baseUrl?js_string}/XUI"
@@ -40,7 +41,19 @@
        Not a secret and the same for every user - RequireJS appends urlArgs to every module and
        text! URL it loads, and those URLs are recorded by access logs and shared caches. Bump
        this value the next time the device page's contract changes. -->
-  var require = { urlArgs: "v=device-csrf-1" };
+  var require = { urlArgs: "v=device-flow-2" };
+  <#if secureFormUrl??>
+  <#-- Only the browser sees the public protocol when a proxy terminates TLS. -->
+  var secureForm = new URL("${secureFormUrl?js_string}");
+  var sameHost = location.hostname === secureForm.hostname;
+  if (location.protocol === "http:" && (sameHost || ${(fixedHttpsForm!false)?c})) {
+      require.skipDataMain = true;
+      if (sameHost) {
+          secureForm.hash = location.hash;
+      }
+      location.replace(secureForm.href);
+  }
+  </#if>
 </script>
 <script data-main="${baseUrl?html}/XUI/main-device" src="${baseUrl?html}/XUI/libs/requirejs-2.3.7-min.js"></script>
 <script type="text/javascript">

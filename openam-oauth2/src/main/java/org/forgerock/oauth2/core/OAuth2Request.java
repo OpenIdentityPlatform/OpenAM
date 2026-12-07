@@ -25,6 +25,7 @@ import java.util.Collections;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 
 import com.google.inject.assistedinject.Assisted;
 import com.google.common.collect.ClassToInstanceMap;
@@ -56,6 +57,8 @@ public class OAuth2Request {
     private final Request request;
     private final JacksonRepresentationFactory jacksonRepresentationFactory;
     private String sessionId;
+    private String defaultLoginUrl;
+    private Supplier<String> loginReturnUrl;
     private JsonValue body;
     private ClientRegistration clientRegistration;
 
@@ -296,6 +299,25 @@ public class OAuth2Request {
      */
     public String getSession() {
         return sessionId;
+    }
+
+    /** Supplies a browser-bound return address only if this request actually needs a login. */
+    public void setLoginReturnUrl(Supplier<String> loginReturnUrl) {
+        setLoginUrls(null, loginReturnUrl);
+    }
+
+    /** Supplies the public login endpoint and its return address for device verification. */
+    public void setLoginUrls(String defaultLoginUrl, Supplier<String> loginReturnUrl) {
+        this.defaultLoginUrl = defaultLoginUrl;
+        this.loginReturnUrl = loginReturnUrl;
+    }
+
+    public String getDefaultLoginUrl() {
+        return defaultLoginUrl;
+    }
+
+    public String getLoginReturnUrl() {
+        return loginReturnUrl == null ? null : loginReturnUrl.get();
     }
 
     /**
