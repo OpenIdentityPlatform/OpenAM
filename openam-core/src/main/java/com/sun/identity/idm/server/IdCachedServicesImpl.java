@@ -59,10 +59,12 @@ import com.sun.identity.sm.ServiceManager;
 import java.util.*;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.Lock;
 import java.util.stream.Collectors;
 
 import com.google.common.cache.Cache;
 import com.google.common.cache.CacheBuilder;
+import com.google.common.util.concurrent.Striped;
 
 import org.forgerock.openam.utils.CrestQuery;
 import org.forgerock.util.thread.listener.ShutdownListener;
@@ -87,7 +89,8 @@ public class IdCachedServicesImpl extends IdServicesImpl implements IdCachedServ
     private Cache<String, IdCacheBlock> idRepoCache;
     
     private Cache<String, Boolean> idRepoExists;
-    private Cache<String, Boolean> idRepoActive;
+    private final Striped<Lock> activityLocks = Striped.lock(64);
+    private volatile IdRepoActivityCache idRepoActive;
 
     private Cache<String, Set> idRepoMembers;
     private Cache<String, Set> idRepoMemberships;
@@ -130,7 +133,9 @@ public class IdCachedServicesImpl extends IdServicesImpl implements IdCachedServ
     private void initializeCache() {
         idRepoCache = CacheBuilder.newBuilder().maximumSize(maxSize).expireAfterWrite(SystemProperties.getAsInt("org.openidentityplatform.com.iplanet.am.sdk.cache.maxTime", 10), TimeUnit.SECONDS).build();
         idRepoExists = CacheBuilder.newBuilder().maximumSize(maxSize).expireAfterWrite(SystemProperties.getAsInt("org.openidentityplatform.com.iplanet.am.sdk.cache.maxTime", 10), TimeUnit.SECONDS).build();
-        idRepoActive = CacheBuilder.newBuilder().maximumSize(maxSize).expireAfterWrite(SystemProperties.getAsInt("org.openidentityplatform.com.iplanet.am.sdk.cache.maxTime", 10), TimeUnit.SECONDS).build();
+        idRepoActive = new IdRepoActivityCache(maxSize,
+                SystemProperties.getAsInt("org.openidentityplatform.com.iplanet.am.sdk.cache.maxTime", 10),
+                activityLocks::get);
         idCacheServiceAttributes= CacheBuilder.newBuilder().maximumSize(maxSize).expireAfterWrite(SystemProperties.getAsInt("org.openidentityplatform.com.iplanet.am.sdk.service.cache.maxTime", 300), TimeUnit.SECONDS).build();
         idRepoMembers = CacheBuilder.newBuilder().maximumSize(maxSize).expireAfterWrite(SystemProperties.getAsInt("org.openidentityplatform.com.iplanet.am.sdk.cache.maxTime", 10), TimeUnit.SECONDS).build();
         idRepoMemberships = CacheBuilder.newBuilder().maximumSize(maxSize).expireAfterWrite(SystemProperties.getAsInt("org.openidentityplatform.com.iplanet.am.sdk.cache.maxTime", 10), TimeUnit.SECONDS).build();
@@ -580,16 +585,12 @@ public class IdCachedServicesImpl extends IdServicesImpl implements IdCachedServ
 		return res;
 	}
 
-	@Override
-	public boolean isActive(SSOToken token, IdType type, String name, String amOrgName, String amsdkDN) throws SSOException, IdRepoException {
-		final String key=new AMIdentity(token, name, type, amOrgName, amsdkDN).getUniversalId().toLowerCase();
-		Boolean res=idRepoActive.getIfPresent(key);
-		if (res==null) {
-			res=super.isActive(token, type, name, amOrgName, amsdkDN);
-			idRepoActive.put(key, res);
-		}
-		return res;
-	}
+    @Override
+    public boolean isActive(SSOToken token, IdType type, String name, String amOrgName, String amsdkDN)
+            throws SSOException, IdRepoException {
+        String key = new AMIdentity(token, name, type, amOrgName, amsdkDN).getUniversalId().toLowerCase();
+        return idRepoActive.isActive(key, () -> super.isActive(token, type, name, amOrgName, amsdkDN));
+    }
 	
    
     public Map getAttributes(SSOToken token, IdType type, String name,
@@ -672,6 +673,7 @@ public class IdCachedServicesImpl extends IdServicesImpl implements IdCachedServ
 
         // Update the cache
         if (type.equals(IdType.USER)) {
+            idRepoActive.invalidateAfterUpdate(dn);
             // Update cache locally for modified deleted user attributes
             if (isString) {
                 updateCache(token, dn, attributes, null);
