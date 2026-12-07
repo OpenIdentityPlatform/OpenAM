@@ -32,6 +32,7 @@ import static com.google.common.util.concurrent.Uninterruptibles.awaitUninterrup
 
 final class IdRepoActivityCache {
 
+    private final boolean cacheDisabled;
     private final Cache<String, Boolean> activity;
     // Guarded by this monitor together with publication and invalidation of completed values.
     private final Map<String, CountDownLatch> pending = new HashMap<>();
@@ -41,6 +42,7 @@ final class IdRepoActivityCache {
     }
 
     IdRepoActivityCache(int maxSize, int ttlSeconds, Ticker ticker) {
+        this.cacheDisabled = maxSize == 0 || ttlSeconds == 0;
         this.activity = CacheBuilder.newBuilder()
                 .ticker(ticker)
                 .maximumSize(maxSize)
@@ -49,6 +51,9 @@ final class IdRepoActivityCache {
     }
 
     boolean isActive(String universalId, ActivityLoader loader) throws IdRepoException, SSOException {
+        if (cacheDisabled) {
+            return loader.load();
+        }
         String key = universalId.toLowerCase(Locale.ROOT);
         Boolean active = activity.getIfPresent(key);
         if (active != null) {

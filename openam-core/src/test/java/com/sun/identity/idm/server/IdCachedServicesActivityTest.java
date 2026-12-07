@@ -24,14 +24,44 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicLong;
 
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
+import static com.google.common.util.concurrent.Uninterruptibles.awaitUninterruptibly;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.expectThrows;
 
 public class IdCachedServicesActivityTest {
+
+    @DataProvider
+    public Object[][] disabledCaches() {
+        return new Object[][] { { 1, 0 }, { 0, 120 } };
+    }
+
+    @Test(dataProvider = "disabledCaches")
+    public void shouldRunConcurrentLookupsWhenActivityCachingIsDisabled(int maxSize, int ttlSeconds) throws Exception {
+        IdRepoActivityCache cache = new IdRepoActivityCache(maxSize, ttlSeconds);
+        CountDownLatch started = new CountDownLatch(2);
+        CountDownLatch release = new CountDownLatch(1);
+        IdRepoActivityCache.ActivityLoader loader = () -> {
+            started.countDown();
+            awaitUninterruptibly(release);
+            return true;
+        };
+        FutureTask<Boolean> first = new FutureTask<>(() -> cache.isActive("iris", loader));
+        FutureTask<Boolean> second = new FutureTask<>(() -> cache.isActive("iris", loader));
+        new Thread(first, "first-activity-reader").start();
+        new Thread(second, "second-activity-reader").start();
+        try {
+            assertTrue(started.await(5, SECONDS), "Both repository lookups should start before either finishes");
+        } finally {
+            release.countDown();
+        }
+        assertTrue(first.get(5, SECONDS));
+        assertTrue(second.get(5, SECONDS));
+    }
 
     @Test
     public void shouldStartActivityTtlAfterTheLookupCompletes() throws Exception {
