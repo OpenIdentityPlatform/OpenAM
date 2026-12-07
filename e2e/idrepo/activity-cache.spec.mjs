@@ -95,7 +95,7 @@ test("a reactivated LDAP user authenticates immediately after a profile update",
     expect(inactive.status).toBe(401);
     expect((await inactive.json()).message).toBe("User not Active");
 
-    const updated = await request.put(`${USERS_URL}/${username}`, {
+    const updated = await request.put(`${USERS_URL}/${username.toUpperCase()}`, {
         headers: { ...userHeaders(freshAdminToken), "If-Match": "*" },
         data: { inetUserStatus: "Active" },
         timeout: REQUEST_TIMEOUT_MS,

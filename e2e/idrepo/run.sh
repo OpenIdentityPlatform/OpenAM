@@ -19,14 +19,26 @@ set -euo pipefail
 : "${OPENAM_IMAGE:?Set OPENAM_IMAGE to the OpenAM build to test}"
 
 e2e_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-container=$(docker run --detach --rm --hostname openam.example.org --publish 127.0.0.1:8080:8080 \
+container=$(docker run --detach --hostname openam.example.org --publish 127.0.0.1:8080:8080 \
     --env 'JAVA_TOOL_OPTIONS=-Dssoadm.disabled=false -Dorg.openidentityplatform.com.iplanet.am.sdk.cache.maxTime=120' \
     "$OPENAM_IMAGE")
-trap 'docker stop "$container" > /dev/null' EXIT
+cleanup() {
+    local status=$?
+    if ((status != 0)); then
+        {
+            docker logs --tail 80 "$container"
+            docker inspect --format '{{if .State.Health}}{{range .State.Health.Log}}{{println .End "exit" .ExitCode .Output}}{{end}}{{end}}' "$container"
+        } 2>&1 | grep -Eiv 'password|passwd|pwd|authorization|cookie|secret|token|AM_ENC_KEY' >&2 || true
+    fi
+    docker stop "$container" > /dev/null || true
+    docker rm --force "$container" > /dev/null || true
+    exit "$status"
+}
+trap cleanup EXIT
 
 for ((attempt = 0; attempt < 90; attempt++)); do
-    health=$(docker inspect --format '{{.State.Health.Status}}' "$container")
-    if [[ $health == healthy ]]; then
+    health=$(docker inspect --format '{{if .State.Running}}{{.State.Health.Status}}{{else}}stopped{{end}}' "$container")
+    if [[ $health == healthy || $health == stopped ]]; then
         break
     fi
     sleep 2

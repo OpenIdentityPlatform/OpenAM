@@ -21,56 +21,46 @@ import com.google.common.cache.CacheBuilder;
 import com.iplanet.sso.SSOException;
 import com.sun.identity.idm.IdRepoException;
 
+import java.util.Locale;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.Lock;
-import java.util.function.Function;
 
 final class IdRepoActivityCache {
 
-    private final Cache<String, Boolean> activity;
-    private final Function<String, Lock> locks;
+    private final Cache<String, Entry> activity;
 
-    IdRepoActivityCache(int maxSize, int ttlSeconds, Function<String, Lock> locks) {
+    IdRepoActivityCache(int maxSize, int ttlSeconds) {
         this.activity = CacheBuilder.newBuilder()
                 .maximumSize(maxSize)
                 .expireAfterWrite(ttlSeconds, TimeUnit.SECONDS)
                 .build();
-        this.locks = locks;
     }
 
-    boolean isActive(String key, ActivityLoader loader) throws IdRepoException, SSOException {
-        Boolean active = activity.getIfPresent(key);
+    boolean isActive(String universalId, ActivityLoader loader) throws IdRepoException, SSOException {
+        String key = universalId.toLowerCase(Locale.ROOT);
+        Entry entry = activity.getIfPresent(key);
+        if (entry == null) {
+            entry = activity.asMap().computeIfAbsent(key, ignored -> new Entry());
+        }
+        Boolean active = entry.active;
         if (active != null) {
             return active;
         }
-
-        Lock lock = locks.apply(key);
-        lock.lock();
-        try {
-            active = activity.getIfPresent(key);
-            if (active == null) {
-                active = loader.load();
-                activity.put(key, active);
+        synchronized (entry) {
+            if (entry.active == null) {
+                entry.active = loader.load();
+                // Start the TTL at publication only if invalidation did not detach this entry.
+                activity.asMap().replace(key, entry, entry);
             }
-            return active;
-        } finally {
-            lock.unlock();
+            return entry.active;
         }
     }
 
-    void invalidateAfterUpdate(String key) {
-        // Wait for any in-flight read to finish populating the cache before removing its result.
-        Lock lock = locks.apply(key);
-        lock.lock();
-        try {
-            invalidate(key);
-        } finally {
-            lock.unlock();
-        }
+    void invalidate(String universalId) {
+        activity.invalidate(universalId.toLowerCase(Locale.ROOT));
     }
 
-    void invalidate(String key) {
-        activity.invalidate(key);
+    private static final class Entry {
+        private volatile Boolean active;
     }
 
     void invalidateAll() {

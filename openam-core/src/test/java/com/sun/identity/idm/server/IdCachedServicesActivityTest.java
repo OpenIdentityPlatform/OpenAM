@@ -16,11 +16,9 @@
 
 package com.sun.identity.idm.server;
 
+import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
-import java.util.concurrent.Semaphore;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.locks.ReentrantLock;
 
 import org.testng.annotations.Test;
 
@@ -31,43 +29,47 @@ import static org.testng.Assert.assertTrue;
 public class IdCachedServicesActivityTest {
 
     @Test
-    public void shouldDiscardActivityReadBeforeProfileUpdate() throws Exception {
-        String key = "test-user";
-        ReentrantLock lock = new ReentrantLock();
-        IdRepoActivityCache cache = new IdRepoActivityCache(100, 120, ignored -> lock);
-        AtomicBoolean storedActivity = new AtomicBoolean(false);
-        CountDownLatch loadedActivity = new CountDownLatch(1);
-        Semaphore resumeReader = new Semaphore(0);
-
-        FutureTask<Boolean> readActivity = new FutureTask<>(() -> cache.isActive(key, () -> {
-            boolean activity = storedActivity.get();
-            loadedActivity.countDown();
-            resumeReader.acquireUninterruptibly();
-            return activity;
-        }));
-        FutureTask<Void> updateProfile = new FutureTask<>(() -> {
-            storedActivity.set(true);
-            cache.invalidateAfterUpdate(key);
-            return null;
-        });
-        Thread reader = new Thread(readActivity, "activity-reader");
-        Thread writer = new Thread(updateProfile, "profile-writer");
-
-        reader.start();
-        try {
-            assertTrue(loadedActivity.await(10, SECONDS), "Reader did not load activity from the store");
-            writer.start();
-            long deadline = System.nanoTime() + SECONDS.toNanos(10);
-            while (!lock.hasQueuedThread(writer) && !updateProfile.isDone()) {
-                assertTrue(System.nanoTime() - deadline < 0, "Writer did not reach cache invalidation");
-                Thread.sleep(1);
+    public void shouldDiscardActivityReadBeforeChangeNotification() throws Exception {
+        String key = "id=iris,ou=user,dc=example";
+        IdRepoActivityCache cache = new IdRepoActivityCache(100, 120);
+        CountDownLatch loading = new CountDownLatch(1);
+        CountDownLatch resumeReader = new CountDownLatch(1);
+        FutureTask<Boolean> read = new FutureTask<>(() -> cache.isActive(key, () -> {
+            loading.countDown();
+            try {
+                assertTrue(resumeReader.await(10, SECONDS), "Reader was not released after invalidation");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(e);
             }
+            return false;
+        }));
+        new Thread(read, "activity-reader").start();
+        try {
+            assertTrue(loading.await(10, SECONDS), "Reader did not start the lookup");
+            cache.invalidate(key);
+            assertTrue(cache.isActive(key, () -> true), "The updated activity should be visible immediately");
         } finally {
-            resumeReader.release();
+            resumeReader.countDown();
         }
+        assertFalse(read.get(10, SECONDS));
+        assertTrue(cache.isActive(key, () -> true), "Reader repopulated activity after notification");
+    }
 
-        assertFalse(readActivity.get(10, SECONDS), "The in-flight read should return the original activity");
-        updateProfile.get(10, SECONDS);
-        assertTrue(cache.isActive(key, storedActivity::get), "The cache still reports the user as inactive");
+    @Test
+    public void shouldUseTheSameActivityKeyForMixedCaseIdentifiers() throws Exception {
+        Locale original = Locale.getDefault();
+        try {
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+            IdRepoActivityCache cache = new IdRepoActivityCache(100, 120);
+            String storedId = "id=iris,ou=user,dc=example";
+            String suppliedId = "id=IRIS,ou=user,dc=example";
+            assertFalse(cache.isActive(storedId, () -> false));
+            assertFalse(cache.isActive(suppliedId, () -> true), "Case variants should share a cached value");
+            cache.invalidate(suppliedId);
+            assertTrue(cache.isActive(storedId, () -> true), "Update should invalidate the directory spelling");
+        } finally {
+            Locale.setDefault(original);
+        }
     }
 }

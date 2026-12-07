@@ -59,14 +59,15 @@ import com.sun.identity.sm.ServiceManager;
 import java.util.*;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.Lock;
 import java.util.stream.Collectors;
 
 import com.google.common.cache.Cache;
 import com.google.common.cache.CacheBuilder;
-import com.google.common.util.concurrent.Striped;
 
+import org.apache.commons.lang3.StringUtils;
+import org.forgerock.openam.ldap.LDAPUtils;
 import org.forgerock.openam.utils.CrestQuery;
+import org.forgerock.opendj.ldap.DN;
 import org.forgerock.util.thread.listener.ShutdownListener;
 import org.forgerock.util.thread.listener.ShutdownManager;
 
@@ -89,7 +90,6 @@ public class IdCachedServicesImpl extends IdServicesImpl implements IdCachedServ
     private Cache<String, IdCacheBlock> idRepoCache;
     
     private Cache<String, Boolean> idRepoExists;
-    private final Striped<Lock> activityLocks = Striped.lock(64);
     private volatile IdRepoActivityCache idRepoActive;
 
     private Cache<String, Set> idRepoMembers;
@@ -134,8 +134,7 @@ public class IdCachedServicesImpl extends IdServicesImpl implements IdCachedServ
         idRepoCache = CacheBuilder.newBuilder().maximumSize(maxSize).expireAfterWrite(SystemProperties.getAsInt("org.openidentityplatform.com.iplanet.am.sdk.cache.maxTime", 10), TimeUnit.SECONDS).build();
         idRepoExists = CacheBuilder.newBuilder().maximumSize(maxSize).expireAfterWrite(SystemProperties.getAsInt("org.openidentityplatform.com.iplanet.am.sdk.cache.maxTime", 10), TimeUnit.SECONDS).build();
         idRepoActive = new IdRepoActivityCache(maxSize,
-                SystemProperties.getAsInt("org.openidentityplatform.com.iplanet.am.sdk.cache.maxTime", 10),
-                activityLocks::get);
+                SystemProperties.getAsInt("org.openidentityplatform.com.iplanet.am.sdk.cache.maxTime", 10));
         idCacheServiceAttributes= CacheBuilder.newBuilder().maximumSize(maxSize).expireAfterWrite(SystemProperties.getAsInt("org.openidentityplatform.com.iplanet.am.sdk.service.cache.maxTime", 300), TimeUnit.SECONDS).build();
         idRepoMembers = CacheBuilder.newBuilder().maximumSize(maxSize).expireAfterWrite(SystemProperties.getAsInt("org.openidentityplatform.com.iplanet.am.sdk.cache.maxTime", 10), TimeUnit.SECONDS).build();
         idRepoMemberships = CacheBuilder.newBuilder().maximumSize(maxSize).expireAfterWrite(SystemProperties.getAsInt("org.openidentityplatform.com.iplanet.am.sdk.cache.maxTime", 10), TimeUnit.SECONDS).build();
@@ -279,10 +278,12 @@ public class IdCachedServicesImpl extends IdServicesImpl implements IdCachedServ
         boolean aciChange, Set attrNames) {
         IdCacheBlock cb;
         String originalDN = dn;
-        dn = DNUtils.normalizeDN(dn);
-        String cachedID = getCacheId(dn);
+        DN notificationDN = LDAPUtils.newDN(dn);
+        String universalId = getCacheId(notificationDN.toString());
+        dn = DNUtils.normalizeDN(notificationDN);
+        String cachedID = universalId.toLowerCase();
         idRepoExists.invalidate(cachedID);
-        idRepoActive.invalidate(cachedID);
+        idRepoActive.invalidate(universalId);
         invalidateMembersAndMemberships(cachedID);
         switch (eventType) {
         case AMEvent.OBJECT_ADDED:
@@ -352,11 +353,11 @@ public class IdCachedServicesImpl extends IdServicesImpl implements IdCachedServ
         }
     }
 
-    private void dirtyCache(String dn) {
-        String key = DNUtils.normalizeDN(dn);
+    private void dirtyCache(String universalId) {
+        String key = DNUtils.normalizeDN(universalId.toLowerCase());
        	idRepoCache.invalidate(key);
        	idRepoExists.invalidate(key);
-        idRepoActive.invalidate(key);
+        idRepoActive.invalidate(universalId);
         invalidateMembersAndMemberships(key);
     }
 
@@ -588,8 +589,8 @@ public class IdCachedServicesImpl extends IdServicesImpl implements IdCachedServ
     @Override
     public boolean isActive(SSOToken token, IdType type, String name, String amOrgName, String amsdkDN)
             throws SSOException, IdRepoException {
-        String key = new AMIdentity(token, name, type, amOrgName, amsdkDN).getUniversalId().toLowerCase();
-        return idRepoActive.isActive(key, () -> super.isActive(token, type, name, amOrgName, amsdkDN));
+        String universalId = new AMIdentity(token, name, type, amOrgName, amsdkDN).getUniversalId();
+        return idRepoActive.isActive(universalId, () -> super.isActive(token, type, name, amOrgName, amsdkDN));
     }
 	
    
@@ -655,8 +656,7 @@ public class IdCachedServicesImpl extends IdServicesImpl implements IdCachedServ
         IdRepoException {
         super.setActiveStatus(token, type, name, amOrgName, amsdkDN, active);
         AMIdentity id = new AMIdentity(token, name, type, amOrgName, amsdkDN);
-        String dn = IdUtils.getUniversalId(id).toLowerCase();
-        dirtyCache(dn);
+        dirtyCache(id.getUniversalId());
     }
 
     public void setAttributes(SSOToken token, IdType type, String name,
@@ -669,11 +669,12 @@ public class IdCachedServicesImpl extends IdServicesImpl implements IdCachedServ
 
         // Get identity DN
         AMIdentity id = new AMIdentity(token, name, type, amOrgName, amsdkDN);
-        String dn = IdUtils.getUniversalId(id).toLowerCase();
+        String universalId = id.getUniversalId();
 
         // Update the cache
         if (type.equals(IdType.USER)) {
-            idRepoActive.invalidateAfterUpdate(dn);
+            idRepoActive.invalidate(universalId);
+            String dn = universalId.toLowerCase();
             // Update cache locally for modified deleted user attributes
             if (isString) {
                 updateCache(token, dn, attributes, null);
@@ -681,27 +682,25 @@ public class IdCachedServicesImpl extends IdServicesImpl implements IdCachedServ
                 updateCache(token, dn, null, attributes);
             }
         } else {
-            dirtyCache(dn);
+            dirtyCache(universalId);
         }
     }
 
     @Override
     public void modifyMemberShip(SSOToken token, IdType type, String name, Set members, IdType membersType, int operation, String amOrgName) throws IdRepoException, SSOException {
         super.modifyMemberShip(token, type, name, members, membersType, operation, amOrgName);
-        final String key=new AMIdentity(token, name, type, amOrgName, null).getUniversalId().toLowerCase();
+        String key = new AMIdentity(token, name, type, amOrgName, null).getUniversalId();
         dirtyCache(key);
         for(String member: (Set<String>)members) {
             AMIdentity identity = new AMIdentity(token, member, membersType, amOrgName, null);
-            String dn = IdUtils.getUniversalId(identity).toLowerCase();
-            dirtyCache(dn);
+            dirtyCache(identity.getUniversalId());
         }
     }
 
     @Override
     public AMIdentity create(SSOToken token, IdType type, String name, Map attrMap, String amOrgName) throws IdRepoException, SSOException {
         AMIdentity id = super.create(token, type, name, attrMap, amOrgName);
-        final String key=id.getUniversalId().toLowerCase();
-        dirtyCache(key);
+        dirtyCache(id.getUniversalId());
         return id;
     }
 
@@ -713,9 +712,7 @@ public class IdCachedServicesImpl extends IdServicesImpl implements IdCachedServ
 
         // Clear the cache, get identity DN
         AMIdentity id = new AMIdentity(token, name, type, orgName, amsdkDN);
-        String dn = id.getUniversalId().toLowerCase();
-        //idRepoCache.invalidate(dn);
-        dirtyCache(dn);
+        dirtyCache(id.getUniversalId());
     }
 
     public void removeAttributes(SSOToken token, IdType type, String name,
@@ -726,13 +723,7 @@ public class IdCachedServicesImpl extends IdServicesImpl implements IdCachedServ
 
         // Update the cache
         AMIdentity id = new AMIdentity(token, name, type, orgName, amsdkDN);
-        String dn = id.getUniversalId().toLowerCase();
-//        IdCacheBlock cb = idRepoCache.getIfPresent(dn);
-//        if ((cb != null) && !cb.hasExpiredAndUpdated() && cb.isExists()) {
-//            // Remove the attributes
-//            cb.removeAttributes(attrNames);
-//        }
-        dirtyCache(dn);
+        dirtyCache(id.getUniversalId());
     }
 
     @SuppressWarnings("unchecked")
@@ -870,7 +861,7 @@ public class IdCachedServicesImpl extends IdServicesImpl implements IdCachedServ
     // strip away amsdkdn from dn.
     private String getCacheId(String dn) {
         String cachedId = dn;
-        int ind = dn.toLowerCase().indexOf(",amsdkdn=");
+        int ind = StringUtils.indexOfIgnoreCase(dn, ",amsdkdn=");
         if (ind > -1) {
              cachedId = dn.substring(0, ind);
         }
