@@ -16,17 +16,62 @@
 
 package com.sun.identity.idm.server;
 
+import com.google.common.base.Ticker;
+import com.sun.identity.idm.IdRepoException;
+
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.testng.annotations.Test;
 
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
+import static org.testng.Assert.expectThrows;
 
 public class IdCachedServicesActivityTest {
+
+    @Test
+    public void shouldStartActivityTtlAfterTheLookupCompletes() throws Exception {
+        AtomicLong nanos = new AtomicLong();
+        Ticker ticker = new Ticker() {
+            @Override
+            public long read() {
+                return nanos.get();
+            }
+        };
+        IdRepoActivityCache cache = new IdRepoActivityCache(1, 1, ticker);
+        assertTrue(cache.isActive("iris", () -> {
+            nanos.addAndGet(SECONDS.toNanos(2));
+            return true;
+        }));
+        assertTrue(cache.isActive("iris", () -> false), "A successful slow lookup should still be cached");
+        nanos.addAndGet(SECONDS.toNanos(1));
+        assertFalse(cache.isActive("iris", () -> false), "The cached activity should expire after publication");
+    }
+
+    @Test
+    public void shouldKeepCachedActivityWhenAnotherLookupFails() throws Exception {
+        IdRepoActivityCache cache = new IdRepoActivityCache(1, 120);
+        assertTrue(cache.isActive("iris", () -> true));
+        expectThrows(IdRepoException.class, () -> cache.isActive("joe", () -> {
+            throw new IdRepoException();
+        }));
+        assertTrue(cache.isActive("iris", () -> false), "A failed lookup should not evict a cached result");
+        assertTrue(cache.isActive("joe", () -> true), "A failed lookup should allow another attempt");
+    }
+
+    @Test
+    public void shouldDiscardActivityReadBeforeGlobalInvalidation() throws Exception {
+        IdRepoActivityCache cache = new IdRepoActivityCache(1, 120);
+        assertFalse(cache.isActive("iris", () -> {
+            cache.invalidateAll();
+            return false;
+        }));
+        assertTrue(cache.isActive("iris", () -> true), "The lookup should not repopulate the cleared cache");
+    }
 
     @Test
     public void shouldDiscardActivityReadBeforeChangeNotification() throws Exception {

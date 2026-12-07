@@ -16,20 +16,33 @@
 
 package com.sun.identity.idm.server;
 
+import com.google.common.base.Ticker;
 import com.google.common.cache.Cache;
 import com.google.common.cache.CacheBuilder;
 import com.iplanet.sso.SSOException;
 import com.sun.identity.idm.IdRepoException;
 
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+
+import static com.google.common.util.concurrent.Uninterruptibles.awaitUninterruptibly;
 
 final class IdRepoActivityCache {
 
-    private final Cache<String, Entry> activity;
+    private final Cache<String, Boolean> activity;
+    // Guarded by this monitor together with publication and invalidation of completed values.
+    private final Map<String, CountDownLatch> pending = new HashMap<>();
 
     IdRepoActivityCache(int maxSize, int ttlSeconds) {
+        this(maxSize, ttlSeconds, Ticker.systemTicker());
+    }
+
+    IdRepoActivityCache(int maxSize, int ttlSeconds, Ticker ticker) {
         this.activity = CacheBuilder.newBuilder()
+                .ticker(ticker)
                 .maximumSize(maxSize)
                 .expireAfterWrite(ttlSeconds, TimeUnit.SECONDS)
                 .build();
@@ -37,34 +50,54 @@ final class IdRepoActivityCache {
 
     boolean isActive(String universalId, ActivityLoader loader) throws IdRepoException, SSOException {
         String key = universalId.toLowerCase(Locale.ROOT);
-        Entry entry = activity.getIfPresent(key);
-        if (entry == null) {
-            entry = activity.asMap().computeIfAbsent(key, ignored -> new Entry());
-        }
-        Boolean active = entry.active;
+        Boolean active = activity.getIfPresent(key);
         if (active != null) {
             return active;
         }
-        synchronized (entry) {
-            if (entry.active == null) {
-                entry.active = loader.load();
-                // Start the TTL at publication only if invalidation did not detach this entry.
-                activity.asMap().replace(key, entry, entry);
+
+        CountDownLatch lookup = new CountDownLatch(1);
+        while (true) {
+            CountDownLatch inProgress;
+            synchronized (this) {
+                active = activity.getIfPresent(key);
+                if (active != null) {
+                    return active;
+                }
+                inProgress = pending.putIfAbsent(key, lookup);
             }
-            return entry.active;
+            if (inProgress == null) {
+                break;
+            }
+            awaitUninterruptibly(inProgress);
+        }
+
+        try {
+            active = loader.load();
+            return active;
+        } finally {
+            synchronized (this) {
+                // An update can detach this lookup while the repository read is in progress.
+                if (pending.remove(key, lookup) && active != null) {
+                    activity.put(key, active);
+                }
+            }
+            lookup.countDown();
         }
     }
 
-    void invalidate(String universalId) {
-        activity.invalidate(universalId.toLowerCase(Locale.ROOT));
+    synchronized void invalidate(String universalId) {
+        String key = universalId.toLowerCase(Locale.ROOT);
+        activity.invalidate(key);
+        CountDownLatch lookup = pending.remove(key);
+        if (lookup != null) {
+            lookup.countDown();
+        }
     }
 
-    private static final class Entry {
-        private volatile Boolean active;
-    }
-
-    void invalidateAll() {
+    synchronized void invalidateAll() {
         activity.invalidateAll();
+        pending.values().forEach(CountDownLatch::countDown);
+        pending.clear();
     }
 
     @FunctionalInterface
