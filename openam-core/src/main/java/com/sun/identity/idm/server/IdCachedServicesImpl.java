@@ -64,7 +64,7 @@ import java.util.stream.Collectors;
 import com.google.common.cache.Cache;
 import com.google.common.cache.CacheBuilder;
 
-import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.forgerock.openam.ldap.LDAPUtils;
 import org.forgerock.openam.utils.CrestQuery;
 import org.forgerock.opendj.ldap.DN;
@@ -861,7 +861,7 @@ public class IdCachedServicesImpl extends IdServicesImpl implements IdCachedServ
     // strip away amsdkdn from dn.
     private String getCacheId(String dn) {
         String cachedId = dn;
-        int ind = StringUtils.indexOfIgnoreCase(dn, ",amsdkdn=");
+        int ind = Strings.CI.indexOf(dn, ",amsdkdn=");
         if (ind > -1) {
              cachedId = dn.substring(0, ind);
         }
