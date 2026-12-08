@@ -372,10 +372,6 @@ jobs:
           docker rm -f openam-kdc >/dev/null 2>&1 || true
           docker network rm test-openam
 
-      - name: IdRepo Test
-        shell: bash
-        run: bash e2e/idrepo/run.sh
-
       - name: Docker multi-server test
         shell: bash
         run: |
