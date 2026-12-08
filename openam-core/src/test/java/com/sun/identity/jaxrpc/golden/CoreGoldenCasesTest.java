@@ -20,6 +20,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.iplanet.am.sdk.remote.DirectoryManagerIF;
 import com.sun.identity.entity.EntityObjectIF;
+import com.sun.identity.shared.jaxrpc.GoldenReplay;
 import com.sun.identity.shared.jaxrpc.golden.GoldenCase;
 import com.sun.identity.shared.jaxrpc.golden.GoldenCases;
 import com.sun.identity.sm.jaxrpc.SMSObjectIF;
@@ -35,9 +36,10 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import org.testng.annotations.AfterClass;
 import org.testng.annotations.BeforeClass;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
-public class CoreGoldenCasesTest {
+public class CoreGoldenCasesTest extends GoldenReplay {
 
     private static final List<Class<?>> CORE_INTERFACES =
             Arrays.asList(SMSObjectIF.class, DirectoryManagerIF.class, EntityObjectIF.class);
@@ -57,11 +59,21 @@ public class CoreGoldenCasesTest {
         ResourceBundle.clearCache();
     }
 
+    @DataProvider
+    public Object[][] coreCases() throws Exception {
+        return cases(308, CoreGoldenCases::forInterface, CORE_INTERFACES.toArray(new Class<?>[0]));
+    }
+
+    @Test(dataProvider = "coreCases")
+    public void replaysRecordedRiResponse(GoldenCase golden, int status) throws Exception {
+        assertReplays(golden, status);
+    }
+
     @Test
     public void catalogueSizesMatchTheInterfaces() {
         // ok + fault + NoArg + edges
         assertThat(CoreGoldenCases.forInterface(SMSObjectIF.class)).hasSize(20 + 25 + 1 + 37);
-        assertThat(CoreGoldenCases.forInterface(DirectoryManagerIF.class)).hasSize(76 + 128 + 1 + 4);
+        assertThat(CoreGoldenCases.forInterface(DirectoryManagerIF.class)).hasSize(76 + 128 + 1 + 5);
         assertThat(CoreGoldenCases.forInterface(EntityObjectIF.class)).hasSize(5 + 10);
     }
 
@@ -89,8 +101,9 @@ public class CoreGoldenCasesTest {
                         .contains(c.thrown().getClass());
             }
         }
-        // 25 + 128 + 10 declared, the 2 NoArg cases and the 2 null-argument edges
-        assertThat(faults).isEqualTo(25 + 128 + 10 + 2 + 2);
+        // 25 + 128 + 10 declared, the 2 NoArg cases, the 2 null-argument edges and the edge
+        // without message arguments
+        assertThat(faults).isEqualTo(25 + 128 + 10 + 2 + 2 + 1);
     }
 
     @Test
