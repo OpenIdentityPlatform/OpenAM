@@ -70,6 +70,16 @@ bin/cqlsh -f import.cql
 bin/cqlsh -f schema.cqlsh
 ----
 
+For CTS entries with an expiry date, OpenAM calculates the Cassandra TTL from the remaining lifetime plus five minutes.
+CQL limits the TTL to 630,720,000 seconds (20 years).
+The Cassandra version and storage compatibility mode can impose an earlier maximum expiration date.
+Check both limits when configuring long token lifetimes.
+
+Cassandra equality filters compare text values case-sensitively.
+OpenAM treats realm paths such as `/Employees` and `/employees` as the same realm.
+For queries that must match realm identity, narrow the CTS lookup using other fields, such as the token owner, client, and grant ID.
+Then compare the realm path of each result with the expected path without regard to case.
+
 [[how-to-use-apache-cassandra-as-user-and-session-datastore-in-openam-openam-setup]]
 === OpenAM Setup
 

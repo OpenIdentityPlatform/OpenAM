@@ -19,24 +19,33 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Calendar;
 import java.util.List;
 import java.util.stream.Collectors;
 
 import org.forgerock.openam.cts.api.tokens.Token;
+import org.forgerock.openam.sm.datalayer.api.ConnectionFactory;
 import org.forgerock.openam.sm.datalayer.api.DataLayerException;
 import org.forgerock.openam.tokens.CoreTokenField;
 import org.forgerock.openam.tokens.TokenType;
+import org.forgerock.util.Options;
 import org.junit.After;
 import org.junit.Test;
+import org.mockito.ArgumentCaptor;
 import org.slf4j.LoggerFactory;
 
+import com.datastax.oss.driver.api.core.CqlSession;
 import com.datastax.oss.driver.api.core.cql.BoundStatement;
 import com.datastax.oss.driver.api.core.cql.PreparedStatement;
+import com.datastax.oss.driver.api.core.cql.ResultSet;
 
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
@@ -44,8 +53,65 @@ import ch.qos.logback.core.read.ListAppender;
 public class TokenStorageAdapterTest {
 
 	@After
-	public void forgetPreparedStatement() {
+	public void resetAdapterState() {
 		TokenStorageAdapter.static_statement_update = null;
+		TokenStorageAdapter.connectionFactory = null;
+	}
+
+	@Test
+	public void createBindsSevenDaysPlusExpiryGracePeriod() throws Exception {
+		Instant issuedAt = Instant.now();
+		Calendar expiry = Calendar.getInstance();
+		expiry.setTimeInMillis(issuedAt.plus(Duration.ofDays(7)).toEpochMilli());
+
+		int ttl = createAndCaptureTtl(expiry);
+
+		long elapsedSeconds = Duration.between(issuedAt, Instant.now()).getSeconds();
+		assertTrue("Expected approximately 605100 seconds, got " + ttl,
+				ttl >= 605_099 - elapsedSeconds && ttl <= 605_100);
+	}
+
+	@Test
+	public void createCapsTimeToLiveAtCassandraMaximum() throws Exception {
+		Calendar expiry = Calendar.getInstance();
+		expiry.add(Calendar.YEAR, 100);
+
+		assertEquals(630_720_000, createAndCaptureTtl(expiry));
+	}
+
+	@Test
+	public void createBindsPositiveTtlForExpiredToken() throws Exception {
+		Calendar expiry = Calendar.getInstance();
+		expiry.add(Calendar.DAY_OF_YEAR, -1);
+
+		assertEquals(1, createAndCaptureTtl(expiry));
+	}
+
+	@Test
+	public void createBindsZeroTtlForTokenWithoutExpiry() throws Exception {
+		assertEquals(0, createAndCaptureTtl(null));
+	}
+
+	private int createAndCaptureTtl(Calendar expiry) throws Exception {
+		Token token = new Token("token-id", TokenType.OAUTH);
+		token.setExpiryTimestamp(expiry);
+
+		BoundStatement bound = mock(BoundStatement.class, RETURNS_SELF);
+		PreparedStatement prepared = mock(PreparedStatement.class);
+		when(prepared.bind()).thenReturn(bound);
+		TokenStorageAdapter.static_statement_update = prepared;
+		CqlSession session = mock(CqlSession.class);
+		when(session.execute(bound)).thenReturn(mock(ResultSet.class));
+		@SuppressWarnings("unchecked")
+		ConnectionFactory<CqlSession> connectionFactory = mock(ConnectionFactory.class);
+		when(connectionFactory.create()).thenReturn(session);
+
+		new TokenStorageAdapter(null, connectionFactory).create(token, Options.defaultOptions());
+
+		verify(session).execute(bound);
+		ArgumentCaptor<Integer> ttl = ArgumentCaptor.forClass(Integer.class);
+		verify(bound).setInt(eq("ttl"), ttl.capture());
+		return ttl.getValue();
 	}
 
 	/**
