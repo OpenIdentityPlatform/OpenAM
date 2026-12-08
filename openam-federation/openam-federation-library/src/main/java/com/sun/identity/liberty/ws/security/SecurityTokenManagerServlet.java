@@ -36,22 +36,30 @@ package com.sun.identity.liberty.ws.security;
 import com.sun.identity.federation.common.FSUtils;
 import org.forgerock.openam.utils.ClientUtils;
 
-import com.sun.identity.shared.jaxrpc.SOAPRPCServlet;
+import com.sun.xml.rpc.server.http.JAXRPCServlet;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.ServletException;
 
 /**
- * Serves remote security token manager calls.
+ * This class provides remote interfaces for the
+ * <code>SecurityTokenManager</code> class using JAX-RPC. Since JAX-RPC does not 
+ * provide a mechanism to obtain <code>HttpServletRequest</code> and 
+ * <code>HttpServletResponse </code>, it is currently extending Sun's 
+ * implementation of <code>JAXRPCServlet</code>.
+ * This classes uses the same security mechanism used by <code>SAMLSOAPReceiver
+ * </code> for validating the caller.
  */
-public class SecurityTokenManagerServlet extends SOAPRPCServlet {
+public class SecurityTokenManagerServlet extends JAXRPCServlet {
     
      private static String DEBUG_SUCCESS_MSG =
           "SecurityTokenManagerServlet: processing request from server: ";
      
     /**
-     * Checks the request length before dispatching the request.
+     * Overrides JAXRPCServlet's doPost method to perform the
+     * security check on the caller. The logic is implemented
+     * in SAMLSOAPReceiver.
      *
      * @param request the <code>HttpServletRequest</code> object.
      * @param response the <code>HttpServletResponse</code> object.
@@ -67,6 +75,7 @@ public class SecurityTokenManagerServlet extends SOAPRPCServlet {
 
         FSUtils.checkHTTPRequestLength(request);
 
+        // Call JAXRPC servlet's doPost
         super.doPost(request, response);
     }
 }

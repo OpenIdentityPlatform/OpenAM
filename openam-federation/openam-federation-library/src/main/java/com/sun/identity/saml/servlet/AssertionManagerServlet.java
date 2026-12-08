@@ -37,16 +37,22 @@ import org.forgerock.openam.utils.ClientUtils;
 
 import com.sun.identity.saml.common.SAMLUtils;
 
-import com.sun.identity.shared.jaxrpc.SOAPRPCServlet;
+import com.sun.xml.rpc.server.http.JAXRPCServlet;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.ServletException;
 
 /**
- * Serves remote assertion manager calls and validates callers through {@link SAMLSOAPReceiver}.
+ * The class provides remote interfaces for the <code>AssertionManager</code>
+ * class using JAX-RPC. Since JAX-RPC does not provide a mechanism to
+ * obtain <code>HttpServletRequest</code> and <code>HttpServletResponse
+ * </code>, it is currently extending Sun's implementation of <code>
+ * JAXRPCServlet</code>.
+ * This class uses the same security mechanism used by 
+ * <code>SAMLSOAPReceiver</code> for validating the caller.
  */
-public class AssertionManagerServlet extends SOAPRPCServlet {
+public class AssertionManagerServlet extends JAXRPCServlet {
 
     private static String DEBUG_SUCCESS_MSG =
         "AssertionManagerServlet: processing request from a trusted server: ";
@@ -55,7 +61,9 @@ public class AssertionManagerServlet extends SOAPRPCServlet {
         "AssertionManagerServlet: request from untrusted site: ";
 
     /**
-     * Validates the caller through {@link SAMLSOAPReceiver} before dispatching the request.
+     * Overrides JAXRPCServlet's doPost method to perform the
+     * security check on the caller. The logic is implemented
+     * in SAMLSOAPReceiver.
      *
      * @param request the <code>HttpServletRequest</code> object.
      * @param response the <code>HttpServletResponse</code> object.
@@ -72,6 +80,7 @@ public class AssertionManagerServlet extends SOAPRPCServlet {
                 SAMLUtils.debug.message(DEBUG_SUCCESS_MSG +
                     clientIP);
             }
+            // Call JAXRPC servlet's doPost
             super.doPost(request, response);
         } else {
             // its not trusted site
