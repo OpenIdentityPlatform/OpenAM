@@ -45,6 +45,7 @@ public final class SOAPRPCRequestReader {
     public static final int MAX_DEPTH = 32;
 
     private static final String SOAP_NS = "http://schemas.xmlsoap.org/soap/envelope/";
+    private static final String SOAP_NEXT_ACTOR = "http://schemas.xmlsoap.org/soap/actor/next";
     private static final String OPERATION_NS = "http://isp.com/wsdl";
     private static final String XSD_NS = XMLConstants.W3C_XML_SCHEMA_NS_URI;
     private static final String XSI_NS = XMLConstants.W3C_XML_SCHEMA_INSTANCE_NS_URI;
@@ -61,7 +62,7 @@ public final class SOAPRPCRequestReader {
         try {
             newParser().parse(new InputSource(request), handler);
         } catch (Abort e) {
-            throw new SOAPRPCDecodingException(e.getMessage());
+            throw e.failure;
         } catch (SAXException | IOException e) {
             String problem = e instanceof IOException ? "Request cannot be read" : "Request cannot be parsed";
             throw new SOAPRPCDecodingException(handler.values.isEmpty() ? problem
@@ -91,9 +92,15 @@ public final class SOAPRPCRequestReader {
 
     private static final class Abort extends SAXException {
         private static final long serialVersionUID = 1L;
+        private final SOAPRPCDecodingException failure;
 
         private Abort(String message) {
-            super(message);
+            this(new SOAPRPCDecodingException(message));
+        }
+
+        private Abort(SOAPRPCDecodingException failure) {
+            super(failure);
+            this.failure = failure;
         }
     }
 
@@ -185,15 +192,33 @@ public final class SOAPRPCRequestReader {
                 }
             } else if (depth == 2) {
                 startEnvelopeChild(uri, localName);
-            } else if (!inHeader && depth == 3) {
+            } else if (inHeader) {
+                if (depth == 3) {
+                    checkHeaderEntry(attributes);
+                }
+            } else if (depth == 3) {
                 if (operation != null || !OPERATION_NS.equals(uri)) {
                     throw new Abort("Expected exactly one operation in " + OPERATION_NS);
                 }
                 operation = localName;
-            } else if (!inHeader && depth == 4) {
+            } else if (depth == 4) {
                 startArgument(localName, attributes);
-            } else if (!inHeader) {
+            } else {
                 startNestedValue(localName, attributes);
+            }
+        }
+
+        private static void checkHeaderEntry(Attributes attributes) throws Abort {
+            String mustUnderstand = attributes.getValue(SOAP_NS, "mustUnderstand");
+            if (mustUnderstand == null || "0".equals(mustUnderstand) || "false".equals(mustUnderstand)) {
+                return;
+            }
+            if (!"1".equals(mustUnderstand) && !"true".equals(mustUnderstand)) {
+                throw new Abort("Illegal value of SOAP mustUnderstand attribute");
+            }
+            String actor = attributes.getValue(SOAP_NS, "actor");
+            if (actor == null || SOAP_NEXT_ACTOR.equals(actor)) {
+                throw new Abort(new SOAPRPCDecodingException("SOAP must understand error", true));
             }
         }
 

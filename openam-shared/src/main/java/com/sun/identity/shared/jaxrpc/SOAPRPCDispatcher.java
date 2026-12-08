@@ -88,7 +88,10 @@ public final class SOAPRPCDispatcher {
             String diagnostic = failure.getMessage();
             DEBUG.warning("SOAP-RPC client fault for " + endpointName + "." + forLog(operation)
                     + ": " + forLog(diagnostic));
-            return new Response(FAULT_STATUS, SOAPRPCFaultWriter.clientFault(envelope, diagnostic));
+            byte[] body = failure.isMustUnderstand()
+                    ? SOAPRPCFaultWriter.mustUnderstandFault(envelope, diagnostic)
+                    : SOAPRPCFaultWriter.clientFault(envelope, diagnostic);
+            return new Response(FAULT_STATUS, body);
         } catch (InvocationTargetException failure) {
             return targetFailure(operations.get(operation), failure.getCause());
         } catch (SOAPRPCEncodingException | IllegalAccessException | RuntimeException failure) {

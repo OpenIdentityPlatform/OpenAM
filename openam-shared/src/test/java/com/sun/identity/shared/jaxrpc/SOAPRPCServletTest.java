@@ -70,6 +70,42 @@ public class SOAPRPCServletTest {
                 "unrecognized operation: {http://isp.com/wsdl}missing"));
     }
 
+    @DataProvider
+    public Object[][] supportedContentTypes() {
+        return new Object[][] {
+            {"text/xml"},
+            {"text/xml; charset=\"utf-8\""},
+            {"TEXT/XML ; charset=utf-8"}
+        };
+    }
+
+    @Test(dataProvider = "supportedContentTypes")
+    public void postAcceptsSoap11ContentType(String contentType) throws Exception {
+        Exchange exchange = new Exchange("POST", "/Probe", null, "ping");
+        when(exchange.request.getContentType()).thenReturn(contentType);
+        exchange.service(servlet(route("Probe", ProbeTarget.class)));
+        exchange.assertResponse(200, "text/xml; charset=utf-8",
+                SOAPRPCResponseWriter.voidResult(SOAPRPCResponseWriter.envelopeFor(Probe.class), "ping"));
+    }
+
+    @DataProvider
+    public Object[][] unsupportedContentTypes() {
+        return new Object[][] {{null}, {""}, {"application/soap+xml"}, {"text/xml-extra"}};
+    }
+
+    @Test(dataProvider = "unsupportedContentTypes")
+    public void postRejectsUnsupportedContentTypeBeforeDispatch(String contentType) throws Exception {
+        RetryTarget.attempts = 0;
+        Exchange exchange = new Exchange("POST", "/Probe", null, "ping");
+        when(exchange.request.getContentType()).thenReturn(contentType);
+        exchange.service(servlet(route("Probe", RetryTarget.class)));
+
+        verify(exchange.response).setStatus(415);
+        verify(exchange.request, never()).getInputStream();
+        assertThat(RetryTarget.attempts).isZero();
+        assertThat(exchange.body.toByteArray()).isEmpty();
+    }
+
     @Test
     public void getShowsStatusWithoutConstructingTargets() throws Exception {
         RetryTarget.attempts = 0;
@@ -168,6 +204,7 @@ public class SOAPRPCServletTest {
             when(request.getMethod()).thenReturn(method);
             when(request.getPathInfo()).thenReturn(path);
             when(request.getQueryString()).thenReturn(query);
+            when(request.getContentType()).thenReturn("text/xml; charset=\"utf-8\"");
             String xml = new SOAPClient(new String[0]).encodeMessage(operation, (Object[]) null);
             ByteArrayInputStream input = new ByteArrayInputStream(xml.getBytes(UTF_8));
             when(request.getInputStream()).thenReturn(new ServletInputStream() {

@@ -27,12 +27,14 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServlet;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.apache.commons.lang3.StringUtils;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.stream.Collectors.joining;
 import static jakarta.servlet.http.HttpServletResponse.SC_INTERNAL_SERVER_ERROR;
 import static jakarta.servlet.http.HttpServletResponse.SC_NOT_FOUND;
 import static jakarta.servlet.http.HttpServletResponse.SC_OK;
+import static jakarta.servlet.http.HttpServletResponse.SC_UNSUPPORTED_MEDIA_TYPE;
 
 /** Serves configured SOAP 1.1 RPC/encoded endpoints. */
 public class SOAPRPCServlet extends HttpServlet {
@@ -40,7 +42,8 @@ public class SOAPRPCServlet extends HttpServlet {
     public static final String ENDPOINTS_PARAM = "endpoints";
 
     private static final Debug DEBUG = Debug.getInstance("amJAXRPC");
-    private static final String SOAP_CONTENT_TYPE = "text/xml; charset=utf-8";
+    private static final String SOAP_MEDIA_TYPE = "text/xml";
+    private static final String SOAP_CONTENT_TYPE = SOAP_MEDIA_TYPE + "; charset=utf-8";
     private Map<String, Endpoint> routes = Collections.emptyMap();
 
     @Override
@@ -85,6 +88,11 @@ public class SOAPRPCServlet extends HttpServlet {
         Endpoint endpoint = routes.get(path);
         if (endpoint == null) {
             notFound(response);
+            return;
+        }
+        String mediaType = StringUtils.substringBefore(request.getContentType(), ';');
+        if (mediaType == null || !SOAP_MEDIA_TYPE.equalsIgnoreCase(mediaType.trim())) {
+            response.setStatus(SC_UNSUPPORTED_MEDIA_TYPE);
             return;
         }
 

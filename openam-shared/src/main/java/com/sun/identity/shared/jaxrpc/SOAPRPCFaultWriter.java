@@ -126,6 +126,10 @@ public final class SOAPRPCFaultWriter {
         return simpleFault(envelope, "env:Client", faultString);
     }
 
+    static byte[] mustUnderstandFault(String envelope, String faultString) {
+        return simpleFault(envelope, "env:MustUnderstand", faultString);
+    }
+
     /** Writes a generic server fault for an unexpected failure. */
     public static byte[] serverFault(String envelope) {
         return simpleFault(envelope, "env:Server", "Internal Server Error");

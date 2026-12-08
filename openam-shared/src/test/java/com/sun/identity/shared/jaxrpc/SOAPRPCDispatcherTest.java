@@ -95,6 +95,48 @@ public class SOAPRPCDispatcherTest {
         assertFixture(response, "scalar-results/" + fixtureEndpoint + "/checkForLocal__ok");
     }
 
+    @DataProvider
+    public Object[][] mandatoryHeaders() {
+        return new Object[][] {
+            {"<h:metadata env:mustUnderstand=\"1\"/>"},
+            {"<h:metadata env:mustUnderstand=\"1\" env:actor=\"http://schemas.xmlsoap.org/soap/actor/next\"/>"},
+            {"<h:metadata env:mustUnderstand=\"true\"/>"}
+        };
+    }
+
+    @Test(dataProvider = "mandatoryHeaders")
+    public void rejectsUnsupportedMandatoryHeadersBeforeInvokingTarget(String entry) {
+        Ping target = mock(Ping.class);
+        Response response = dispatch(new SOAPRPCDispatcher(Ping.class, target), requestWithHeader(entry));
+
+        verifyZeroInteractions(target);
+        assertThat(response.getStatus()).isEqualTo(500);
+        assertThat(body(response)).contains("<faultcode>env:MustUnderstand</faultcode>")
+                .doesNotContain("<detail>");
+    }
+
+    @DataProvider
+    public Object[][] ignorableHeaders() {
+        return new Object[][] {
+            {""},
+            {"<h:metadata/>"},
+            {"<h:metadata env:mustUnderstand=\"0\"/>"},
+            {"<h:metadata env:mustUnderstand=\"false\"/>"},
+            {"<h:metadata env:mustUnderstand=\"1\" env:actor=\"urn:example:other-actor\"/>"},
+            {"<h:metadata><h:value env:mustUnderstand=\"1\"/></h:metadata>"},
+            {"<h:metadata h:mustUnderstand=\"1\"/>"}
+        };
+    }
+
+    @Test(dataProvider = "ignorableHeaders")
+    public void dispatchesRequestsWithIgnorableHeaders(String entry) {
+        Ping target = mock(Ping.class);
+        Response response = dispatch(new SOAPRPCDispatcher(Ping.class, target), requestWithHeader(entry));
+
+        assertThat(response.getStatus()).isEqualTo(200);
+        verify(target).checkForLocal();
+    }
+
     @Test
     public void bindsSparseArgumentsByPosition() {
         Endpoint target = mock(Endpoint.class);
@@ -135,6 +177,8 @@ public class SOAPRPCDispatcherTest {
     public Object[][] invalidRequests() {
         return new Object[][] {
             {"<broken", "Request cannot be parsed"},
+            {requestWithHeader("<h:metadata env:mustUnderstand=\"invalid\"/>"),
+                "Illegal value of SOAP mustUnderstand attribute"},
             {request("noSuchMethod"), "unrecognized operation: {http://isp.com/wsdl}noSuchMethod"},
             {request("implementationOnly"), "unrecognized operation: {http://isp.com/wsdl}implementationOnly"},
             {request("toString"), "unrecognized operation: {http://isp.com/wsdl}toString"},
@@ -254,6 +298,11 @@ public class SOAPRPCDispatcherTest {
 
     private static String request(String operation, Object... arguments) {
         return new SOAPClient(new String[0]).encodeMessage(operation, arguments);
+    }
+
+    private static String requestWithHeader(String entries) {
+        return request("checkForLocal").replace("<env:Header></env:Header>",
+                "<env:Header xmlns:h=\"urn:example:header\">" + entries + "</env:Header>");
     }
 
     private static Response dispatch(SOAPRPCDispatcher dispatcher, String xml) {

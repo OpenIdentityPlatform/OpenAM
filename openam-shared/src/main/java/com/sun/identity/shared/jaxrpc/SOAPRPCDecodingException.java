@@ -19,8 +19,18 @@ package com.sun.identity.shared.jaxrpc;
 public final class SOAPRPCDecodingException extends Exception {
 
     private static final long serialVersionUID = 1L;
+    private final boolean mustUnderstand;
 
     public SOAPRPCDecodingException(String message) {
+        this(message, false);
+    }
+
+    SOAPRPCDecodingException(String message, boolean mustUnderstand) {
         super(message);
+        this.mustUnderstand = mustUnderstand;
+    }
+
+    boolean isMustUnderstand() {
+        return mustUnderstand;
     }
 }
