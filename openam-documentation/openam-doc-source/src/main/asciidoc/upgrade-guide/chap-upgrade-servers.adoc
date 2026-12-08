@@ -32,6 +32,20 @@ ifndef::env-site[]
 For agents and tools, see xref:#chap-upgrade-components[Upgrading OpenAM Components].
 endif::[]
 
+[IMPORTANT]
+====
+The seven SOAP 1.1 RPC/encoded endpoints now run on `SOAPRPCServlet`. The document/literal endpoint at `/identityservices/IdentityServices` continues to use the JAX-RPC reference implementation (RI).
+
+If you maintain a custom WAR, copy the `jaxrpc`, `AssertionManagerServlet`, `FSAssertionManagerServlet`, and `SecurityTokenManagerServlet` definitions from the new `WEB-INF/web.xml`, including each `endpoints` init parameter. In a custom `WEB-INF/jaxrpc-ri-runtime.xml`, remove the seven migrated OpenAM endpoint entries and retain the complete `IdentityServices` entry.
+
+For each custom RI endpoint, keep or add a mapping in `WEB-INF/web.xml` from its original URL to the appropriate RI servlet. For example, map `/jaxrpc/CustomEndpoint` exactly to an RI servlet when `/jaxrpc/*` is mapped to `SOAPRPCServlet`. Declare the RI servlet under a distinct name if needed, and keep the seven migrated OpenAM routes on `SOAPRPCServlet`. Preserve each custom endpoint's RI descriptor entry, implementation, generated artifacts, and any filters or access checks. During the upgrade rehearsal, make a SOAP call to each custom endpoint at its original URL and check its WSDL if it publishes one.
+
+* A plain GET to one of the seven RPC/encoded endpoints returns HTTP 200. A GET with `?WSDL` returns HTTP 404.
+* An undeclared server error returns HTTP 500 with an `env:Server` SOAP fault whose fault string is `Internal Server Error`.
+* A request with malformed SOAP or unsupported arguments returns HTTP 500 with an `env:Client` SOAP fault. SOAP clients generated from the previous WSDL can encounter this fault if they send parameters without `xsi:type`, values passed by `href` reference or marked with `xsi:nil`, or set or list items of a type other than `xsd:string`.
+* When `AMIdentity.getServiceAttributesAscending` is called through the remote client SDK and a requested attribute has neither a value nor a default, an upgraded server returns an empty set for that attribute. A server still using the RI returns a SOAP fault for the same request. During a rolling upgrade, the result depends on which server answers the call.
+====
+
 [#upgrade-server]
 === Upgrade the Servers
 
