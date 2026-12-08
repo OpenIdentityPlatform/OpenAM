@@ -34,7 +34,6 @@
     <modules>
         <module>openam-mib-schema</module>
         <module>openam-idsvcs-schema</module>
-        <module>openam-jaxrpc-schema</module>
         <module>openam-xacml3-schema</module>
         <module>openam-saml2-schema</module>
         <module>openam-wsfederation-schema</module>

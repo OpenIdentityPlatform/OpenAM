@@ -186,7 +186,6 @@ public class FAMClassLoader {
         "openam-dtd-schema-11.0.0-SNAPSHOT.jar",
         "openam-entitlements-11.0.0-SNAPSHOT.jar",
         "openam-idsvcs-schema-11.0.0-SNAPSHOT.jar",
-        "openam-jaxrpc-schema-11.0.0-SNAPSHOT.jar",
         "openam-liberty-schema-11.0.0-SNAPSHOT.jar",
         "openam-rest-11.0.0-SNAPSHOT.jar",
         "openam-saml2-schema-11.0.0-SNAPSHOT.jar",

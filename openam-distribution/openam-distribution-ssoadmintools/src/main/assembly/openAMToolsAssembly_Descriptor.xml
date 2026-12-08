@@ -46,7 +46,6 @@
                 <include>org.openidentityplatform.openam:openam-federation-library</include>
                 <include>org.openidentityplatform.openam:OpenFM</include>
                 <include>org.openidentityplatform.openam:openam-dtd-schema</include>
-                <include>org.openidentityplatform.openam:openam-jaxrpc-schema</include>
                 <include>org.openidentityplatform.openam:openam-idsvcs-schema</include>
                 <include>org.openidentityplatform.openam:openam-liberty-schema</include>
                 <include>org.openidentityplatform.openam:openam-saml2-schema</include>
