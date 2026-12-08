@@ -36,10 +36,9 @@ import com.sun.identity.shared.jaxrpc.golden.GoldenCase;
 import com.sun.identity.shared.jaxrpc.golden.GoldenCases;
 import com.sun.identity.sm.SMSException;
 import com.sun.identity.sm.jaxrpc.SMSObjectIF;
+import java.io.InputStream;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -53,9 +52,6 @@ import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 public class SOAPRPCFaultGoldenTest {
-    private static final String CORE = "openam-core/src/test/resources";
-    private static final String FEDERATION = "openam-federation/openam-federation-library/src/test/resources";
-
     private Locale savedLocale;
 
     @BeforeClass(alwaysRun = true)
@@ -74,20 +70,20 @@ public class SOAPRPCFaultGoldenTest {
     @DataProvider
     public Object[][] declaredFaults() {
         return new Object[][] {
-            {CORE, SMSObjectIF.class, "create__faultSMSException", SMSException.class},
-            {CORE, SMSObjectIF.class, "create__faultSMSExceptionNoArg", SMSException.class},
-            {CORE, SMSObjectIF.class, "create__faultNullMessageArg", SMSException.class},
-            {CORE, DirectoryManagerIF.class, "verifyAndGetOrgDN__faultSSOException", SSOException.class},
-            {CORE, DirectoryManagerIF.class, "create_idrepo__throwsSubclass", IdRepoException.class},
-            {CORE, DirectoryManagerIF.class, "getGroupFilterAndScope__faultAMRemoteExceptionNullArg",
+            {true, SMSObjectIF.class, "create__faultSMSException", SMSException.class},
+            {true, SMSObjectIF.class, "create__faultSMSExceptionNoArg", SMSException.class},
+            {true, SMSObjectIF.class, "create__faultNullMessageArg", SMSException.class},
+            {true, DirectoryManagerIF.class, "verifyAndGetOrgDN__faultSSOException", SSOException.class},
+            {true, DirectoryManagerIF.class, "create_idrepo__throwsSubclass", IdRepoException.class},
+            {true, DirectoryManagerIF.class, "getGroupFilterAndScope__faultAMRemoteExceptionNullArg",
                     AMRemoteException.class},
-            {CORE, DirectoryManagerIF.class, "getGroupFilterAndScope__faultAMRemoteExceptionNoMessageArgs",
+            {true, DirectoryManagerIF.class, "getGroupFilterAndScope__faultAMRemoteExceptionNoMessageArgs",
                     AMRemoteException.class},
-            {CORE, EntityObjectIF.class, "createEntity__faultEntityException", EntityException.class},
-            {FEDERATION, AssertionManagerIF.class, "getAssertion__faultSAMLException", SAMLException.class},
-            {FEDERATION, FSAssertionManagerIF.class, "getAssertion__faultFSRemoteExceptionNoArg",
+            {true, EntityObjectIF.class, "createEntity__faultEntityException", EntityException.class},
+            {false, AssertionManagerIF.class, "getAssertion__faultSAMLException", SAMLException.class},
+            {false, FSAssertionManagerIF.class, "getAssertion__faultFSRemoteExceptionNoArg",
                     FSRemoteException.class},
-            {FEDERATION, SecurityTokenManagerIF.class, "getSAMLAuthenticationToken__faultSecurityTokenExceptionNoArg",
+            {false, SecurityTokenManagerIF.class, "getSAMLAuthenticationToken__faultSecurityTokenExceptionNoArg",
                     SecurityTokenException.class}
         };
     }
@@ -111,9 +107,9 @@ public class SOAPRPCFaultGoldenTest {
     }
 
     @Test(dataProvider = "declaredFaults")
-    public void declaredFaultMatchesRiBytes(String resources, Class<?> endpoint, String id,
+    public void declaredFaultMatchesRiBytes(boolean coreEndpoint, Class<?> endpoint, String id,
             Class<? extends Exception> declaredType) throws Exception {
-        List<GoldenCase> cases = CORE.equals(resources)
+        List<GoldenCase> cases = coreEndpoint
                 ? CoreGoldenCases.forInterface(endpoint) : GoldenCases.forInterface(endpoint);
         GoldenCase golden = cases.stream().filter(candidate -> candidate.id().equals(id)).findFirst()
                 .orElseThrow(() -> new AssertionError("Missing golden case " + endpoint.getSimpleName() + "/" + id));
@@ -124,11 +120,13 @@ public class SOAPRPCFaultGoldenTest {
             assertThat(golden.thrown()).isExactlyInstanceOf(IdRepoDuplicateObjectException.class);
         }
 
-        Path response = GoldenRecorderTest.repositoryRoot().resolve(resources).resolve(GoldenCases.RESOURCE_ROOT)
-                .resolve(endpoint.getSimpleName()).resolve(id + ".response.xml");
+        String response = "/" + GoldenCases.RESOURCE_ROOT + endpoint.getSimpleName() + "/" + id + ".response.xml";
         byte[] actual = SOAPRPCFaultWriter.declaredFault(
                 SOAPRPCResponseWriter.envelopeFor(endpoint), declaredType, golden.thrown());
 
-        assertThat(actual).as("%s/%s", endpoint.getSimpleName(), id).isEqualTo(Files.readAllBytes(response));
+        try (InputStream expected = SOAPRPCFaultGoldenTest.class.getResourceAsStream(response)) {
+            assertThat(expected).as("Golden response %s", response).isNotNull();
+            assertThat(actual).as("%s/%s", endpoint.getSimpleName(), id).isEqualTo(expected.readAllBytes());
+        }
     }
 }
