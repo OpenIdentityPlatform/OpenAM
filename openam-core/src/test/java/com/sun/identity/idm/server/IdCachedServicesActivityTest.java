@@ -21,6 +21,7 @@ import com.sun.identity.idm.IdRepoException;
 
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -30,6 +31,7 @@ import org.testng.annotations.Test;
 import static com.google.common.util.concurrent.Uninterruptibles.awaitUninterruptibly;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.testng.Assert.assertFalse;
+import static org.testng.Assert.assertSame;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.expectThrows;
 
@@ -94,6 +96,33 @@ public class IdCachedServicesActivityTest {
     }
 
     @Test
+    public void shouldRunConcurrentLookupsWhenAnActivityLookupFails() throws Exception {
+        IdRepoActivityCache cache = new IdRepoActivityCache(100, 120);
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        IdRepoException failure = new IdRepoException();
+        FutureTask<Boolean> first = new FutureTask<>(() -> cache.isActive("iris", () -> {
+            started.countDown();
+            awaitUninterruptibly(release);
+            return true;
+        }));
+        FutureTask<Boolean> second = new FutureTask<>(() -> cache.isActive("iris", () -> {
+            throw failure;
+        }));
+        new Thread(first, "first-activity-reader").start();
+        try {
+            assertTrue(started.await(5, SECONDS), "The first lookup should start");
+            new Thread(second, "second-activity-reader").start();
+            ExecutionException returned = expectThrows(ExecutionException.class, () -> second.get(5, SECONDS));
+            assertSame(returned.getCause(), failure);
+        } finally {
+            release.countDown();
+        }
+        assertTrue(first.get(5, SECONDS));
+        assertTrue(cache.isActive("iris", () -> false), "The successful lookup should still populate the cache");
+    }
+
+    @Test
     public void shouldDiscardActivityReadBeforeGlobalInvalidation() throws Exception {
         IdRepoActivityCache cache = new IdRepoActivityCache(1, 120);
         assertFalse(cache.isActive("iris", () -> {
@@ -131,14 +160,23 @@ public class IdCachedServicesActivityTest {
         assertTrue(cache.isActive(key, () -> true), "Reader repopulated activity after notification");
     }
 
-    @Test
-    public void shouldUseTheSameActivityKeyForMixedCaseIdentifiers() throws Exception {
+    @DataProvider
+    public Object[][] mixedCaseNames() {
+        return new Object[][] {
+                { "iris", "IRIS" },
+                { "\u039F\u03A3", "\u03BF\u03C3" }
+        };
+    }
+
+    @Test(dataProvider = "mixedCaseNames")
+    public void shouldUseTheSameActivityKeyForMixedCaseIdentifiers(String storedName, String suppliedName)
+            throws Exception {
         Locale original = Locale.getDefault();
         try {
             Locale.setDefault(Locale.forLanguageTag("tr-TR"));
             IdRepoActivityCache cache = new IdRepoActivityCache(100, 120);
-            String storedId = "id=iris,ou=user,dc=example";
-            String suppliedId = "id=IRIS,ou=user,dc=example";
+            String storedId = "id=" + storedName + ",ou=user,dc=example";
+            String suppliedId = "id=" + suppliedName + ",ou=user,dc=example";
             assertFalse(cache.isActive(storedId, () -> false));
             assertFalse(cache.isActive(suppliedId, () -> true), "Case variants should share a cached value");
             cache.invalidate(suppliedId);

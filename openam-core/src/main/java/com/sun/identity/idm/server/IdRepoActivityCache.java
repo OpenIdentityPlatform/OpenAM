@@ -23,19 +23,15 @@ import com.iplanet.sso.SSOException;
 import com.sun.identity.idm.IdRepoException;
 
 import java.util.HashMap;
-import java.util.Locale;
 import java.util.Map;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-
-import static com.google.common.util.concurrent.Uninterruptibles.awaitUninterruptibly;
 
 final class IdRepoActivityCache {
 
     private final boolean cacheDisabled;
-    private final Cache<String, Boolean> activity;
+    private final Cache<ActivityKey, Boolean> activity;
     // Guarded by this monitor together with publication and invalidation of completed values.
-    private final Map<String, CountDownLatch> pending = new HashMap<>();
+    private final Map<ActivityKey, PendingLookups> pending = new HashMap<>();
 
     IdRepoActivityCache(int maxSize, int ttlSeconds) {
         this(maxSize, ttlSeconds, Ticker.systemTicker());
@@ -54,26 +50,20 @@ final class IdRepoActivityCache {
         if (cacheDisabled) {
             return loader.load();
         }
-        String key = universalId.toLowerCase(Locale.ROOT);
+        ActivityKey key = new ActivityKey(universalId);
         Boolean active = activity.getIfPresent(key);
         if (active != null) {
             return active;
         }
 
-        CountDownLatch lookup = new CountDownLatch(1);
-        while (true) {
-            CountDownLatch inProgress;
-            synchronized (this) {
-                active = activity.getIfPresent(key);
-                if (active != null) {
-                    return active;
-                }
-                inProgress = pending.putIfAbsent(key, lookup);
+        PendingLookups lookups;
+        synchronized (this) {
+            active = activity.getIfPresent(key);
+            if (active != null) {
+                return active;
             }
-            if (inProgress == null) {
-                break;
-            }
-            awaitUninterruptibly(inProgress);
+            lookups = pending.computeIfAbsent(key, ignored -> new PendingLookups());
+            lookups.readers++;
         }
 
         try {
@@ -81,28 +71,58 @@ final class IdRepoActivityCache {
             return active;
         } finally {
             synchronized (this) {
-                // An update can detach this lookup while the repository read is in progress.
-                if (pending.remove(key, lookup) && active != null) {
-                    activity.put(key, active);
+                lookups.readers--;
+                // The first success closes the group. Invalidation can detach it earlier.
+                if (active != null || lookups.readers == 0) {
+                    boolean stillPending = pending.remove(key, lookups);
+                    if (stillPending && active != null) {
+                        activity.put(key, active);
+                    }
                 }
             }
-            lookup.countDown();
         }
     }
 
     synchronized void invalidate(String universalId) {
-        String key = universalId.toLowerCase(Locale.ROOT);
+        ActivityKey key = new ActivityKey(universalId);
         activity.invalidate(key);
-        CountDownLatch lookup = pending.remove(key);
-        if (lookup != null) {
-            lookup.countDown();
-        }
+        pending.remove(key);
     }
 
     synchronized void invalidateAll() {
         activity.invalidateAll();
-        pending.values().forEach(CountDownLatch::countDown);
         pending.clear();
+    }
+
+    private static final class PendingLookups {
+        private int readers;
+    }
+
+    private static final class ActivityKey {
+        private final String universalId;
+        private final int hash;
+
+        private ActivityKey(String universalId) {
+            this.universalId = universalId;
+            // Use the simple Unicode case mappings used by equalsIgnoreCase.
+            int foldedHash = 0;
+            for (int offset = 0; offset < universalId.length(); ) {
+                int codePoint = universalId.codePointAt(offset);
+                foldedHash = 31 * foldedHash + Character.toLowerCase(Character.toUpperCase(codePoint));
+                offset += Character.charCount(codePoint);
+            }
+            hash = foldedHash;
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof ActivityKey && universalId.equalsIgnoreCase(((ActivityKey) other).universalId);
+        }
+
+        @Override
+        public int hashCode() {
+            return hash;
+        }
     }
 
     @FunctionalInterface
