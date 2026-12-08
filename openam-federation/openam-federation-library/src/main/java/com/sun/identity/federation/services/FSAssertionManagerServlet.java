@@ -37,23 +37,17 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import com.sun.identity.federation.common.FSUtils;
-import com.sun.xml.rpc.server.http.JAXRPCServlet;
+import com.sun.identity.shared.jaxrpc.SOAPRPCServlet;
 import org.forgerock.openam.utils.ClientUtils;
 
 /**
- * The class provides remote interfaces for the <code>AssertionManager</code>
- * class using JAX-RPC. Since JAX-RPC does not provide a mechanism to
- * obtain a <code>HttpServletRequest</code> and <code>HttpServletResponse
- * </code>, it is currently extending Sun's implementation of <code>
- * JAXRPCServlet</code>.
- * This classes uses the same security mechanism used by <code>SAMLSOAPReceiver
- * </code> for validating the caller.
+ * Serves remote federation assertion manager calls.
  */
-public class FSAssertionManagerServlet extends JAXRPCServlet {
+public class FSAssertionManagerServlet extends SOAPRPCServlet {
     
     /**
-     * Overrides <code>JAXRPCServlet</code> method to do content length 
-     * checking.
+     * Checks the request length before dispatching the request.
+     *
      * @param request <code>HttpServletRequest</code> object
      * @param response <code>HttpServletResponse</code> object
      * @exception ServletException if error occurs.
@@ -68,7 +62,6 @@ public class FSAssertionManagerServlet extends JAXRPCServlet {
 
         FSUtils.checkHTTPRequestLength(request);
 
-        // Call JAXRPC servlet's doPost
         super.doPost(request, response);
     }
     
