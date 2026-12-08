@@ -1,0 +1,220 @@
+/*
+ * The contents of this file are subject to the terms of the Common Development and
+ * Distribution License (the License). You may not use this file except in compliance with the
+ * License.
+ *
+ * You can obtain a copy of the License at legal/CDDLv1.0.txt. See the License for the
+ * specific language governing permission and limitations under the License.
+ *
+ * When distributing Covered Software, include this CDDL Header Notice in each file and include
+ * the License file at legal/CDDLv1.0.txt. If applicable, add the following below the CDDL
+ * Header, with the fields enclosed by brackets [] replaced by your own identifying
+ * information: "Portions copyright [year] [name of copyright owner]".
+ *
+ * Copyright 2026 3A Systems, LLC.
+ */
+
+package org.forgerock.openam.idrepo.ldap;
+
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anySet;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
+import static org.testng.Assert.assertTrue;
+import static org.testng.Assert.expectThrows;
+
+import java.security.Principal;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+import javax.security.auth.Subject;
+
+import com.iplanet.services.naming.WebtopNaming;
+import com.iplanet.sso.SSOToken;
+import com.sun.identity.authentication.AuthContext.IndexType;
+import com.sun.identity.authentication.service.AMAuthErrorCode;
+import com.sun.identity.authentication.service.AuthD;
+import com.sun.identity.authentication.service.AuthException;
+import com.sun.identity.authentication.service.LoginState;
+import com.sun.identity.common.ISLocaleContext;
+import com.sun.identity.idm.AMIdentity;
+import com.sun.identity.idm.AMIdentityRepository;
+import com.sun.identity.idm.IdRepo;
+import com.sun.identity.idm.IdRepoListener;
+import com.sun.identity.idm.IdSearchControl;
+import com.sun.identity.idm.IdSearchResults;
+import com.sun.identity.idm.IdType;
+import com.sun.identity.idm.IdUtils;
+import com.sun.identity.idm.RepoSearchResults;
+import com.sun.identity.sm.DNMapper;
+import org.forgerock.openam.utils.CrestQuery;
+import org.forgerock.openam.utils.MapHelper;
+import org.powermock.api.mockito.PowerMockito;
+import org.powermock.core.classloader.annotations.PrepareForTest;
+import org.powermock.core.classloader.annotations.SuppressStaticInitializationFor;
+import org.powermock.reflect.Whitebox;
+import org.testng.annotations.BeforeClass;
+import org.testng.annotations.BeforeMethod;
+import org.testng.annotations.Test;
+
+@PrepareForTest({IdRepoListener.class, WebtopNaming.class, AuthD.class, IdUtils.class, DNMapper.class})
+@SuppressStaticInitializationFor({
+    "com.sun.identity.authentication.service.AuthD",
+    "com.sun.identity.common.ISLocaleContext",
+    "com.sun.identity.idm.IdUtils",
+    "com.sun.identity.sm.DNMapper"
+})
+public class LoginStateLdapDnTest extends IdRepoTestBase {
+    private static final String REALM_DN = "dc=example,dc=com";
+    private static final String USER_DN = "CN=Jane Doe,OU=People,DC=example,DC=com";
+    private static final String USER_ID = "id=jdoe,ou=user,dc=example,dc=com";
+    private static final String MISSING_DN = "CN=No Profile,OU=People,DC=example,DC=com";
+
+    private AMIdentityRepository repository;
+
+    @BeforeClass(dependsOnMethods = "setUpSuite")
+    public void configureAdStore() throws Exception {
+        Map<String, Set<String>> settings = MapHelper.readMap("/config/admailsettings.properties");
+        settings.put("sun-idrepo-ldapv3-config-organization_name", Set.of(REALM_DN));
+        settings.put("sun-idrepo-ldapv3-config-psearchbase", Set.of(REALM_DN));
+        settings.put("sun-idrepo-ldapv3-config-people-container-name", Set.of("ou"));
+        settings.put("sun-idrepo-ldapv3-config-people-container-value", Set.of("People"));
+        settings.put("sun-idrepo-ldapv3-config-auth-naming-attr", Set.of("sAMAccountName"));
+        settings.put("sun-idrepo-ldapv3-config-users-search-attribute", Set.of("sAMAccountName"));
+        idrepo.initialize(settings);
+    }
+
+    @BeforeMethod
+    public void setUpLoginStateMocks() throws Exception {
+        PowerMockito.mockStatic(AuthD.class, IdUtils.class, DNMapper.class);
+        AuthD auth = mock(AuthD.class);
+        when(AuthD.getAuth()).thenReturn(auth);
+        when(DNMapper.orgNameToDN(REALM_DN)).thenReturn(REALM_DN);
+        when(IdUtils.getType("user")).thenReturn(IdType.USER);
+
+        AMIdentity profile = mock(AMIdentity.class);
+        when(profile.isExists()).thenReturn(true);
+        when(profile.isActive()).thenReturn(true);
+        when(profile.getType()).thenReturn(IdType.USER);
+        when(profile.getUniversalId()).thenReturn(USER_ID);
+        when(profile.getAttributes(anySet())).thenReturn(Map.of());
+        when(IdUtils.getIdentity(nullable(SSOToken.class), eq(USER_ID), eq(REALM_DN))).thenReturn(profile);
+
+        repository = mock(AMIdentityRepository.class);
+        when(repository.searchIdentities(eq(IdType.USER), any(CrestQuery.class), any(IdSearchControl.class)))
+                .thenAnswer(call -> searchLdap(call.getArgument(1)));
+    }
+
+    @Override
+    protected String getLDIFPath() {
+        return "/ldif/ad-profile-dn.ldif";
+    }
+
+    @Test
+    public void resolvesLdapDnForIgnoredProfile() throws Exception {
+        assertLdapDnResolvesToUniversalId(IndexType.SERVICE, true);
+    }
+
+    @Test
+    public void resolvesLdapDnForRequiredSharedProfile() throws Exception {
+        assertLdapDnResolvesToUniversalId(IndexType.SERVICE, false);
+    }
+
+    @Test
+    public void resolvesLdapDnForRequiredPersonalProfile() throws Exception {
+        assertLdapDnResolvesToUniversalId(IndexType.USER, false);
+    }
+
+    private void assertLdapDnResolvesToUniversalId(IndexType indexType, boolean ignoreProfile) throws Exception {
+        assertTrue(idrepo.authenticate(getCredentials("jdoe", "changeit")));
+        LoginState state = newLoginState(repository, ignoreProfile);
+
+        assertTrue(searchUserProfile(state, USER_DN, indexType), "Full LDAP DN should resolve to the user profile");
+        assertEquals((String) Whitebox.getInternalState(state, "token"), USER_ID);
+        assertEquals(state.getUserDN(), USER_DN);
+        assertEquals(authenticatedIdentity(state).getUniversalId(), USER_ID);
+    }
+
+    @Test
+    public void checksLockoutUsingTheResolvedUniversalId() throws Exception {
+        LoginState state = newLoginState(repository, false);
+        doReturn(true).when(state).isAccountLocked(USER_ID);
+
+        AuthException exception = expectThrows(AuthException.class,
+                () -> searchUserProfile(state, USER_DN, IndexType.SERVICE));
+
+        assertEquals(exception.getErrorCode(), AMAuthErrorCode.AUTH_USER_LOCKED);
+    }
+
+    @Test
+    public void usesFallbackForAnIgnoredProfileOnLookupMiss() throws Exception {
+        LoginState state = newLoginState(repository, true);
+
+        assertTrue(searchUserProfile(state, MISSING_DN, IndexType.SERVICE));
+        assertEquals(state.getUserDN(), MISSING_DN);
+        assertEquals(authenticatedIdentity(state).getName(), "No Profile");
+    }
+
+    @Test
+    public void rejectsAMissingRequiredProfile() throws Exception {
+        LoginState state = newLoginState(repository, false);
+
+        assertFalse(searchUserProfile(state, MISSING_DN, IndexType.SERVICE));
+    }
+
+    @Test
+    public void skipsDnLookupForAnOpenAmUniversalId() throws Exception {
+        AMIdentityRepository unusedRepository = mock(AMIdentityRepository.class);
+        LoginState state = newLoginState(unusedRepository, true);
+        String existingId = "ID=jdoe,ou=user,dc=example,dc=com";
+
+        assertTrue(searchUserProfile(state, existingId, IndexType.SERVICE));
+        assertTrue(authenticatedIdentity(state).getUniversalId().equalsIgnoreCase(existingId));
+        verify(unusedRepository, never()).searchIdentities(eq(IdType.USER), any(CrestQuery.class),
+                any(IdSearchControl.class));
+    }
+
+    private IdSearchResults searchLdap(CrestQuery query) throws Exception {
+        RepoSearchResults results = idrepo.search(null, IdType.USER, query, 0, 0, null,
+                false, IdRepo.AND_MOD, null, false);
+        IdSearchResults identities = new IdSearchResults(IdType.USER, REALM_DN);
+        identities.setErrorCode(results.getErrorCode());
+        for (Object name : results.getSearchResults()) {
+            identities.addResult(new AMIdentity(null, (String) name, IdType.USER, REALM_DN, null), Map.of());
+        }
+        return identities;
+    }
+
+    private LoginState newLoginState(AMIdentityRepository identityRepository, boolean ignoreProfile) {
+        LoginState state = mock(LoginState.class, CALLS_REAL_METHODS);
+        Whitebox.setInternalState(state, "orgDN", REALM_DN);
+        Whitebox.setInternalState(state, "userEnabled", true);
+        Whitebox.setInternalState(state, "ignoreUserProfile", ignoreProfile);
+        Whitebox.setInternalState(state, "identityTypes", Set.of(IdType.USER.getName()));
+        Whitebox.setInternalState(state, "amIdRepo", identityRepository);
+        ISLocaleContext localeContext = mock(ISLocaleContext.class);
+        when(localeContext.getLocale()).thenReturn(Locale.ENGLISH);
+        Whitebox.setInternalState(state, "localeContext", localeContext);
+        doReturn(false).when(state).isAccountLocked(nullable(String.class));
+        return state;
+    }
+
+    private boolean searchUserProfile(LoginState state, String name, IndexType indexType) throws Exception {
+        Principal principal = () -> name;
+        Subject subject = new Subject(false, Set.of(principal), Set.of(), Set.of());
+        return Whitebox.invokeMethod(state, "searchUserProfile", subject, indexType, "chain");
+    }
+
+    private AMIdentity authenticatedIdentity(LoginState state) {
+        return Whitebox.getInternalState(state, "amIdentityUser");
+    }
+}
