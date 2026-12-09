@@ -160,6 +160,19 @@ public class IdCachedServicesActivityTest {
         assertTrue(cache.isActive(key, () -> true), "Reader repopulated activity after notification");
     }
 
+    @Test
+    public void shouldDiscardInvalidatedActivityBeforeAnyFreshRead() throws Exception {
+        String key = "id=iris,ou=user,dc=example";
+        IdRepoActivityCache cache = new IdRepoActivityCache(100, 120);
+
+        assertFalse(cache.isActive(key, () -> {
+            cache.invalidate(key);
+            return false;
+        }));
+
+        assertTrue(cache.isActive(key, () -> true), "The first lookup after invalidation should read updated activity");
+    }
+
     @DataProvider
     public Object[][] mixedCaseNames() {
         return new Object[][] {
