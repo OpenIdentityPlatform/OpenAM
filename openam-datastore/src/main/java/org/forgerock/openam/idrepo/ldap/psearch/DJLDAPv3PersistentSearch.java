@@ -12,6 +12,7 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  * Copyright 2013-2016 ForgeRock AS.
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 
 package org.forgerock.openam.idrepo.ldap.psearch;
@@ -69,7 +70,7 @@ public class DJLDAPv3PersistentSearch extends LDAPv3PersistentSearch<IdRepoListe
 
     /**
      * Adds an {@link IdentityMovedOrRenamedListener} object, which needs to be notified about persistent search results
-     * where the identity has been renamed or moved.
+     * where the identity has been renamed, moved, or deleted.
      * The caller must ensure that calls to addMovedOrRenamedListener/removeMovedOrRenamedListener invocations are
      * synchronized correctly.
      *
@@ -116,7 +117,7 @@ public class DJLDAPv3PersistentSearch extends LDAPv3PersistentSearch<IdRepoListe
 
                 if (PersistentSearchChangeType.DELETE.equals(type)) {
                     for (IdentityMovedOrRenamedListener listener : movedOrRenamedListenerSet) {
-                        listener.identityMovedOrRenamed(entry.getName());
+                        listener.identityDeleted(entry.getName());
                     }
                 }
 

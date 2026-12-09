@@ -13,7 +13,7 @@
  *
  * Copyright 2013-2016 ForgeRock AS.
  * Portions Copyright 2016 Nomura Research Institute, Ltd.
- * Portions copyright 2019-2026 3A Systems LLC.
+ * Portions Copyright 2019-2026 3A Systems, LLC.
  */
 package org.forgerock.openam.idrepo.ldap;
 
@@ -118,6 +118,7 @@ import com.sun.identity.sm.SchemaType;
 public class DJLDAPv3Repo extends IdRepo implements IdentityMovedOrRenamedListener {
 
     private static final String CLASS_NAME = DJLDAPv3Repo.class.getName();
+    private static final String DN_CACHE_MISS = "";
     private static final Debug DEBUG = Debug.getInstance("DJLDAPv3Repo");
     /**
      * Maps psearchids to persistent search connections, so different datastore instances can share the same psearch
@@ -2205,12 +2206,18 @@ public class DJLDAPv3Repo extends IdRepo implements IdentityMovedOrRenamedListen
         idRepoListener = null;
     }
 
-    /**
-     * Called when an identity is moved, renamed, or deleted in the identity store.
-     * @param previousDN The DN of the identity before the change
-     */
     @Override
     public void identityMovedOrRenamed(DN previousDN) {
+        // A move or rename can turn a cached miss into a match.
+        evictDNCacheEntries(previousDN, true);
+    }
+
+    @Override
+    public void identityDeleted(DN deletedDN) {
+        evictDNCacheEntries(deletedDN, false);
+    }
+
+    private void evictDNCacheEntries(DN affectedDN, boolean evictMisses) {
         if (!dnCacheEnabled) {
             return;
         }
@@ -2220,7 +2227,8 @@ public class DJLDAPv3Repo extends IdRepo implements IdentityMovedOrRenamedListen
             dnCacheGeneration++;
             Map<?, ?> cachedLookups = dnCache;
             for (Map.Entry<?, ?> lookup : cachedLookups.entrySet()) {
-                if (previousDN.equals(lookup.getValue())) {
+                Object cachedDn = lookup.getValue();
+                if (affectedDN.equals(cachedDn) || (evictMisses && DN_CACHE_MISS.equals(cachedDn))) {
                     matchingKeys.add(lookup.getKey());
                 }
             }
@@ -2389,12 +2397,12 @@ public class DJLDAPv3Repo extends IdRepo implements IdentityMovedOrRenamedListen
             }
         }
         if (cachedDn != null) {
-        	if ("".equals(cachedDn)) {
-        		throw new IdentityNotFoundException(IdRepoBundle.BUNDLE_NAME, IdRepoErrorCode.TYPE_NOT_FOUND,
+            if (DN_CACHE_MISS.equals(cachedDn)) {
+                throw new IdentityNotFoundException(IdRepoBundle.BUNDLE_NAME, IdRepoErrorCode.TYPE_NOT_FOUND,
                         ResultCode.CLIENT_SIDE_NO_RESULTS_RETURNED,
                         new Object[]{name, type.getName()});
-        	}
-        	return cachedDn.toString();
+            }
+            return cachedDn.toString();
         }
         DN dn = null;
         DN searchBase = getBaseDN(type);
@@ -2434,7 +2442,7 @@ public class DJLDAPv3Repo extends IdRepo implements IdentityMovedOrRenamedListen
             if (entry == null) {
                 DEBUG.message("DJLDAPv3Repo.getDN: Unable to find entry with name: " + name + " under searchbase: " + searchBase
                         + " with scope: " + defaultScope);
-                cacheDN(cacheKey, "", cacheGeneration);
+                cacheDN(cacheKey, DN_CACHE_MISS, cacheGeneration);
                 throw new IdentityNotFoundException(IdRepoBundle.BUNDLE_NAME, IdRepoErrorCode.TYPE_NOT_FOUND,
                         ResultCode.CLIENT_SIDE_NO_RESULTS_RETURNED,
                         new Object[]{name, type.getName()});

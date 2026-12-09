@@ -88,8 +88,51 @@ public class PSearchDNCacheTest extends IdRepoTestBase {
     }
 
     @Test
+    public void moveIntoPeopleContainerRefreshesCachedMisses() throws Exception {
+        String stagingBase = "ou=staging," + BASE_DN;
+        String mail = "cache-move-in@example.org";
+        String alternateMail = "alternate-" + mail;
+        String oldDn = "cn=" + mail + "," + stagingBase;
+        String newDn = "cn=" + mail + "," + PEOPLE_BASE;
+        String group = "cache-unrelated-group";
+        String groupDn = "cn=" + group + ",ou=groups," + BASE_DN;
+        try (ConnectionFactory factory = Connections.newInternalConnectionFactory(directory);
+                Connection connection = factory.getConnection()) {
+            connection.add("dn: " + stagingBase, "objectClass: organizationalUnit", "ou: staging");
+            addUser(connection, oldDn, mail);
+            connection.add("dn: " + groupDn, "objectClass: groupOfUniqueNames", "cn: " + group,
+                    "uniqueMember: " + DEMO_DN);
+            assertThat(idrepo.getFullyQualifiedName(null, IdType.GROUP, group)).isEqualTo(qualified(groupDn));
+
+            clearInvocations(directory);
+            assertThat(idrepo.getFullyQualifiedName(null, IdType.USER, mail)).isNull();
+            assertThat(idrepo.getFullyQualifiedName(null, IdType.USER, alternateMail)).isNull();
+            assertThat(idrepo.getFullyQualifiedName(null, IdType.USER, mail)).isNull();
+            assertThat(idrepo.getFullyQualifiedName(null, IdType.USER, alternateMail)).isNull();
+            verify(directory, times(2)).handleSearch(any(), any(), any(), any(), any());
+
+            connection.delete(oldDn);
+            addUser(connection, newDn, mail);
+            persistentSearch.notifyChange(MODIFY_DN, newDn, DN.valueOf(oldDn), mail);
+
+            clearInvocations(directory);
+            assertThat(idrepo.getFullyQualifiedName(null, IdType.USER, mail)).isEqualTo(qualified(newDn));
+            assertThat(idrepo.getFullyQualifiedName(null, IdType.USER, alternateMail)).isEqualTo(qualified(newDn));
+            assertThat(idrepo.getFullyQualifiedName(null, IdType.GROUP, group)).isEqualTo(qualified(groupDn));
+            verify(directory, times(2)).handleSearch(any(), any(), any(), any(), any());
+        }
+    }
+
+    @Test
     public void deleteEvictsOnlyLookupsForTheDeletedDn() throws Exception {
+        String missingUser = "cache-unrelated-miss@example.org";
+        assertThat(idrepo.getFullyQualifiedName(null, IdType.USER, missingUser)).isNull();
+
         assertNotificationEvictsOnlyAffectedLookups(DELETE, "cache-delete", null);
+
+        clearInvocations(directory);
+        assertThat(idrepo.getFullyQualifiedName(null, IdType.USER, missingUser)).isNull();
+        verify(directory, times(0)).handleSearch(any(), any(), any(), any(), any());
     }
 
     private void assertNotificationEvictsOnlyAffectedLookups(

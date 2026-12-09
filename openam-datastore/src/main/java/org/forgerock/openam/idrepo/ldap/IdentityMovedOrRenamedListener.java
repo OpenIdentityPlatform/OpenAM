@@ -12,13 +12,14 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  * Copyright 2014-2016 ForgeRock AS
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 package org.forgerock.openam.idrepo.ldap;
 
 import org.forgerock.opendj.ldap.DN;
 
 /**
- * Interface describing interactions when a watched identity is moved or renamed.
+ * Listener for moves, renames, and deletions of watched identities.
  */
 public interface IdentityMovedOrRenamedListener {
 
@@ -28,4 +29,14 @@ public interface IdentityMovedOrRenamedListener {
      * @param previousDN The DN of the identity before the move or rename
      */
     void identityMovedOrRenamed(DN previousDN);
+
+    /**
+     * Called when an identity is deleted from the identity store. The default implementation
+     * forwards the deleted DN to the same callback used for moves and renames.
+     *
+     * @param deletedDN The DN of the deleted identity
+     */
+    default void identityDeleted(DN deletedDN) {
+        identityMovedOrRenamed(deletedDN);
+    }
 }
