@@ -73,6 +73,7 @@ bin/cqlsh -f schema.cqlsh
 For CTS entries with an expiry date, OpenAM calculates the Cassandra TTL from the remaining lifetime plus five minutes.
 CQL limits the TTL to 630,720,000 seconds (20 years).
 The Cassandra version and storage compatibility mode can impose an earlier maximum expiration date.
+OpenAM skips the grace period for deadlines within five minutes before either Cassandra storage limit in 2038 or 2106, including the limit itself.
 Check both limits when configuring long token lifetimes.
 
 Cassandra equality filters compare text values case-sensitively.

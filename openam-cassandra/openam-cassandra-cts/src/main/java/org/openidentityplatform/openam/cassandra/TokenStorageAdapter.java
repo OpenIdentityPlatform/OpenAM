@@ -73,6 +73,9 @@ public class TokenStorageAdapter implements org.forgerock.openam.sm.datalayer.ap
 	// Maximum TTL accepted by Cassandra CQL, in seconds (20 years).
 	private static final int CASSANDRA_MAX_TTL_SECONDS = 630_720_000;
 	private static final Duration EXPIRY_GRACE_PERIOD = Duration.ofMinutes(5);
+	// Absolute storage limits for the legacy and extended formats (CASSANDRA-14092).
+	private static final Instant LEGACY_EXPIRATION_LIMIT = Instant.parse("2038-01-19T03:14:06Z");
+	private static final Instant EXTENDED_EXPIRATION_LIMIT = Instant.parse("2106-02-07T06:28:13Z");
 
 	/**
 	 * Renders a token id for log output as a short SHA-256 digest. The id is a
@@ -127,10 +130,24 @@ public class TokenStorageAdapter implements org.forgerock.openam.sm.datalayer.ap
 			return 0;
 		}
 
-		long ttlSeconds = Duration.between(Instant.now(), expiryTimestamp.toInstant())
-				.plus(EXPIRY_GRACE_PERIOD).getSeconds();
+		Instant now = Instant.now();
+		Instant expiry = expiryTimestamp.toInstant();
+		long ttlSeconds;
+		if (isNearExpirationLimit(expiry, LEGACY_EXPIRATION_LIMIT)
+				|| isNearExpirationLimit(expiry, EXTENDED_EXPIRATION_LIMIT)) {
+			// Cassandra adds TTL to the current epoch second. Round the deadline up
+			// so the row can still cover the token's expiry without the grace period.
+			long expirySecond = expiry.getEpochSecond() + (expiry.getNano() == 0 ? 0 : 1);
+			ttlSeconds = expirySecond - now.getEpochSecond();
+		} else {
+			ttlSeconds = Duration.between(now, expiry).plus(EXPIRY_GRACE_PERIOD).getSeconds();
+		}
 		// A zero TTL disables expiration, so keep a positive TTL for expired entries.
 		return (int) Math.max(1L, Math.min(ttlSeconds, CASSANDRA_MAX_TTL_SECONDS));
+	}
+
+	private static boolean isNearExpirationLimit(Instant expiry, Instant limit) {
+		return !expiry.isAfter(limit) && !expiry.isBefore(limit.minus(EXPIRY_GRACE_PERIOD));
 	}
 
 	public Token update(Token token, boolean ifExists) throws DataLayerException {
