@@ -70,6 +70,13 @@ import com.google.common.hash.Hashing;
 public class TokenStorageAdapter implements org.forgerock.openam.sm.datalayer.api.TokenStorageAdapter {
 	final static Logger logger = LoggerFactory.getLogger(TokenStorageAdapter.class);
 
+	// Maximum TTL accepted by Cassandra CQL, in seconds (20 years).
+	private static final int CASSANDRA_MAX_TTL_SECONDS = 630_720_000;
+	private static final Duration EXPIRY_GRACE_PERIOD = Duration.ofMinutes(5);
+	// Absolute storage limits for the legacy and extended formats (CASSANDRA-14092).
+	private static final Instant LEGACY_EXPIRATION_LIMIT = Instant.parse("2038-01-19T03:14:06Z");
+	private static final Instant EXTENDED_EXPIRATION_LIMIT = Instant.parse("2106-02-07T06:28:13Z");
+
 	/**
 	 * Renders a token id for log output as a short SHA-256 digest. The id is a
 	 * session id or an OAuth2 token, so the raw value must never reach the logs;
@@ -118,9 +125,35 @@ public class TokenStorageAdapter implements org.forgerock.openam.sm.datalayer.ap
 		return static_statement_update;
 	}
 	
+	private static int calculateTtl(Calendar expiryTimestamp) {
+		if (expiryTimestamp == null) {
+			return 0;
+		}
+
+		Instant now = Instant.now();
+		Instant expiry = expiryTimestamp.toInstant();
+		long ttlSeconds;
+		if (isNearExpirationLimit(expiry, LEGACY_EXPIRATION_LIMIT)
+				|| isNearExpirationLimit(expiry, EXTENDED_EXPIRATION_LIMIT)) {
+			// Cassandra adds TTL to the current epoch second. Round the deadline up
+			// so the row can still cover the token's expiry without the grace period.
+			long expirySecond = expiry.getEpochSecond() + (expiry.getNano() == 0 ? 0 : 1);
+			ttlSeconds = expirySecond - now.getEpochSecond();
+		} else {
+			ttlSeconds = Duration.between(now, expiry).plus(EXPIRY_GRACE_PERIOD).getSeconds();
+		}
+		// A zero TTL disables expiration, so keep a positive TTL for expired entries.
+		return (int) Math.max(1L, Math.min(ttlSeconds, CASSANDRA_MAX_TTL_SECONDS));
+	}
+
+	private static boolean isNearExpirationLimit(Instant expiry, Instant limit) {
+		return !expiry.isAfter(limit) && !expiry.isBefore(limit.minus(EXPIRY_GRACE_PERIOD));
+	}
+
 	public Token update(Token token, boolean ifExists) throws DataLayerException {
 		try {
-			BoundStatement statement=get_statement_update().bind().setInt("ttl", new Long(Math.min(((token.getExpiryTimestamp().getTimeInMillis() - System.currentTimeMillis()) / 1000)+5*60,24*60*60)).intValue());
+			int ttl = calculateTtl(token.getExpiryTimestamp());
+			BoundStatement statement = get_statement_update().bind().setInt("ttl", ttl);
 			for (CoreTokenField field : CoreTokenField.values()) {
 				Object value = null;
 				try {
@@ -141,6 +174,8 @@ public class TokenStorageAdapter implements org.forgerock.openam.sm.datalayer.ap
 					}else if (value instanceof Integer) {
 						statement=statement.setInt(field.toString(), (Integer)value);
 					}
+				} else if (field == CoreTokenField.EXPIRY_DATE) {
+					statement = statement.setToNull(field.toString());
 				}
 			}
 			if (!ifExists) {
