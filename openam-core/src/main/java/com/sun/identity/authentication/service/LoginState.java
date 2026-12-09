@@ -71,7 +71,6 @@ import org.apache.commons.lang3.StringUtils;
 import com.google.common.base.Joiner;
 import com.google.common.collect.ImmutableList;
 import org.forgerock.guice.core.InjectorHolder;
-import org.forgerock.json.JsonPointer;
 import org.forgerock.openam.authentication.service.DefaultSessionPropertyUpgrader;
 import org.forgerock.openam.authentication.service.SessionPropertyUpgrader;
 import org.forgerock.openam.authentication.service.SessionUpgradeHandler;
@@ -83,10 +82,8 @@ import org.forgerock.openam.session.service.SessionAccessManager;
 import org.forgerock.openam.sso.providers.stateless.StatelessAdminRestriction;
 import org.forgerock.openam.sso.providers.stateless.StatelessSession;
 import org.forgerock.openam.utils.ClientUtils;
-import org.forgerock.openam.utils.CrestQuery;
 import org.forgerock.opendj.ldap.DN;
 import org.forgerock.opendj.ldap.SearchScope;
-import org.forgerock.util.query.QueryFilter;
 
 import com.iplanet.am.sdk.AMException;
 import com.iplanet.am.sdk.AMObject;
@@ -2211,7 +2208,7 @@ public class LoginState {
     boolean getUserProfile(String token, boolean populate)
             throws AuthException {
         try {
-            return getUserProfile(token, populate, true);
+            return getUserProfile(token, populate, true, null);
         } catch (Exception e) {
             if (DEBUG.messageEnabled()) {
                 DEBUG.message("getUserProfile(string,boolean)", e);
@@ -2226,13 +2223,15 @@ public class LoginState {
      * @param user        userID for profile
      * @param populate
      * @param loginStatus current login status for profile
+     * @param resolvedUser profile resolved from the authenticated LDAP DN, if available
      * @return <code>true</code> if user profile found.
      * @throws AuthException if multiple user match found in search
      */
     private boolean getUserProfile(
             String user,
             boolean populate,
-            boolean loginStatus
+            boolean loginStatus,
+            AMIdentity resolvedUser
     ) throws AuthException {
         // Fix to cover SDK Bug which returns a user object
         // even if the user is null or empty string
@@ -2249,7 +2248,9 @@ public class LoginState {
 
             Set<AMIdentity> amIdentitySet = Collections.emptySet();
             IdSearchResults searchResults = null;
-            if (LazyConfig.AUTHD.isSuperAdmin(user)) {
+            if (resolvedUser != null) {
+                amIdentitySet = Collections.singleton(resolvedUser);
+            } else if (LazyConfig.AUTHD.isSuperAdmin(user)) {
                 // get the AMIdentity to get the universal
                 // id of amAdmin, currently there is no support
                 // for special users so the universal id in
@@ -2501,45 +2502,44 @@ public class LoginState {
             DEBUG.message("userDN is.. :" + userDN);
         }
 
+        // retreive the tokens from the subject
         try {
             boolean gotUserProfile = true;
             boolean profileIgnored = ignoreUserProfile && !isApplicationModule(indexName);
             AMIdentity resolvedUser = null;
             if (userDN != null && !userDN.regionMatches(true, 0, "id=", 0, 3) && LDAPUtils.isDN(userDN)
                     && !LazyConfig.AUTHD.isSuperAdmin(userDN)) {
-                boolean singleDN = tokenSet.size() == 1
-                        && subject.getPrincipals().stream().allMatch(principal -> userDN.equals(principal.getName()));
-                if (profileIgnored
-                        || (singleDN && identityTypes != null && identityTypes.contains(IdType.USER.getName()))) {
-                    resolvedUser = searchUserByDN(userDN);
+                boolean singleLdapPrincipal = tokenSet.size() == 1 && subject.getPrincipals().stream()
+                        .allMatch(principal -> userDN.equals(principal.getName()));
+                if (profileIgnored && !singleLdapPrincipal) {
+                    return false;
+                }
+                if (singleLdapPrincipal && (profileIgnored
+                        || (identityTypes != null && identityTypes.contains(IdType.USER.getName())))) {
+                    resolvedUser = IdUtils.getIdentity(LazyConfig.AUTHD.getSSOAuthSession(), userDN, getOrgDN());
                     if (resolvedUser != null) {
                         if (!isAuthValidForInternalUser(resolvedUser.getName())) {
                             throw new AuthException(AMAuthErrorCode.AUTH_MODULE_DENIED, null);
                         }
-                        if (singleDN) {
-                            token = resolvedUser.getUniversalId();
-                            tokenSet = Collections.singleton(token);
-                        }
+                        token = resolvedUser.getName();
+                        tokenSet = Collections.singleton(token);
                     }
                 }
             }
-
             if (profileIgnored || (isApplicationModule(indexName) && LazyConfig.AUTHD.isSuperAdmin(userDN))) {
                 if (LazyConfig.AUTHD.isSuperAdmin(userDN)) {
                     amIdentityUser = LazyConfig.AUTHD.getIdentity(IdType.USER, userDN, getOrgDN());
-                } else if (LDAPUtils.isDN(userDN)) {
+                } else if (resolvedUser != null) {
                     amIdentityUser = resolvedUser;
-                    if (amIdentityUser == null) {
-                        try {
-                            amIdentityUser = new AMIdentity(null, userDN);
-                            if (!amIdentityUser.getRealm().equals(qualifiedOrgDN)) {
-                                orgDN = amIdentityUser.getRealm();
-                                qualifiedOrgDN = orgDN;
-                            }
-                        } catch (IdRepoException e) {
-                            amIdentityUser = new AMIdentity(null, userDN, IdType.USER, getOrgDN(), null);
-                        }
+                } else if (LDAPUtils.isDN(userDN) && userDN.regionMatches(true, 0, "id=", 0, 3)) {
+                	amIdentityUser = new AMIdentity(null, userDN);
+                	
+                	//set org match identity
+                    if(!amIdentityUser.getRealm().equals(qualifiedOrgDN)) {
+                    	orgDN = amIdentityUser.getRealm();
+                    	qualifiedOrgDN = orgDN;
                     }
+                    
                 } else {
                     amIdentityUser = new AMIdentity(null, userDN, IdType.USER, getOrgDN(), null);
                 }
@@ -2556,7 +2556,11 @@ public class LoginState {
                 if (token == null) {
                     return false;
                 }
-                getUserProfile(token, true);
+                if (resolvedUser == null) {
+                    getUserProfile(token, true);
+                } else if (!getUserProfile(token, true, true, resolvedUser)) {
+                    return false;
+                }
                 Map<String, Boolean> aliasFound = searchUserAliases(token, tokenSet);
                 if (!checkAliasList(aliasFound)) {
                     if (createWithAlias) {
@@ -2577,13 +2581,14 @@ public class LoginState {
                     DEBUG.message("tokenset empty");
                     throw new AuthException(AMAuthErrorCode.AUTH_ERROR, null);
                 } else if (tokenSet.size() == 1) {
-                    String universalId = resolvedUser == null ? getUserUniversalId(token) : token;
+                    String universalId = resolvedUser == null ? getUserUniversalId(token) : resolvedUser.getUniversalId();
                     if (isAccountLocked(universalId)) {
                         DEBUG.message("User account \"{}\" locked", token);
                         throw new AuthException(AMAuthErrorCode.AUTH_USER_LOCKED, null);
                     }
                     DEBUG.message("tokenset size is 1");
-                    gotUserProfile = resolvedUser == null ? getCreateUserProfile(true) : getUserProfile(token, true);
+                    gotUserProfile = resolvedUser == null ? getCreateUserProfile(true)
+                            : getUserProfile(token, true, true, resolvedUser);
                     if (!userEnabled) {
                         setFailedUserId(token);
                         throw new AuthException(
@@ -2729,25 +2734,6 @@ public class LoginState {
             DEBUG.error("Error retrieving profile", e);
             throw new AuthException(e);
         }
-    }
-
-    private AMIdentity searchUserByDN(String dn) {
-        if (amIdRepo == null) {
-            return null;
-        }
-        try {
-            CrestQuery query = new CrestQuery(QueryFilter.equalTo(new JsonPointer("/distinguishedName"), dn));
-            IdSearchResults results = amIdRepo.searchIdentities(IdType.USER, query, new IdSearchControl());
-            if (results != null && results.getErrorCode() == IdSearchResults.SUCCESS) {
-                Set<?> identities = results.getSearchResults();
-                if (identities.size() == 1) {
-                    return (AMIdentity) identities.iterator().next();
-                }
-            }
-        } catch (IdRepoException | SSOException e) {
-            DEBUG.message("Unable to resolve the authenticated user by LDAP DN", e);
-        }
-        return null;
     }
 
     /**
@@ -3683,7 +3669,7 @@ public class LoginState {
         if (getFailureTokenId() != null) {
             // get the user profile
             try {
-                getUserProfile(getFailureTokenId(), true, false);
+                getUserProfile(getFailureTokenId(), true, false, null);
                 if ((clientUserFailureURL != null) &&
                         (clientUserFailureURL.length() != 0)) {
                     failureLoginURL = clientUserFailureURL;

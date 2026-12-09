@@ -18,12 +18,14 @@ package org.forgerock.openam.idrepo.ldap;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anySet;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
@@ -32,6 +34,8 @@ import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.expectThrows;
 
 import java.security.Principal;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -56,6 +60,7 @@ import com.sun.identity.idm.IdType;
 import com.sun.identity.idm.IdUtils;
 import com.sun.identity.idm.RepoSearchResults;
 import com.sun.identity.sm.DNMapper;
+import com.sun.identity.sm.ServiceManager;
 import org.forgerock.openam.utils.CrestQuery;
 import org.forgerock.openam.utils.MapHelper;
 import org.powermock.api.mockito.PowerMockito;
@@ -66,12 +71,14 @@ import org.testng.annotations.BeforeClass;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
-@PrepareForTest({IdRepoListener.class, WebtopNaming.class, AuthD.class, IdUtils.class, DNMapper.class})
+@PrepareForTest({IdRepoListener.class, WebtopNaming.class, AuthD.class, IdUtils.class,
+        DNMapper.class, ServiceManager.class})
 @SuppressStaticInitializationFor({
     "com.sun.identity.authentication.service.AuthD",
     "com.sun.identity.common.ISLocaleContext",
     "com.sun.identity.idm.IdUtils",
-    "com.sun.identity.sm.DNMapper"
+    "com.sun.identity.sm.DNMapper",
+    "com.sun.identity.sm.ServiceManager"
 })
 public class LoginStateLdapDnTest extends IdRepoTestBase {
     private static final String REALM_DN = "dc=example,dc=com";
@@ -101,17 +108,16 @@ public class LoginStateLdapDnTest extends IdRepoTestBase {
         when(DNMapper.orgNameToDN(REALM_DN)).thenReturn(REALM_DN);
         when(IdUtils.getType("user")).thenReturn(IdType.USER);
 
-        AMIdentity profile = mock(AMIdentity.class);
-        when(profile.isExists()).thenReturn(true);
-        when(profile.isActive()).thenReturn(true);
-        when(profile.getType()).thenReturn(IdType.USER);
-        when(profile.getUniversalId()).thenReturn(USER_ID);
-        when(profile.getAttributes(anySet())).thenReturn(Map.of());
-        when(IdUtils.getIdentity(nullable(SSOToken.class), eq(USER_ID), eq(REALM_DN))).thenReturn(profile);
-
         repository = mock(AMIdentityRepository.class);
         when(repository.searchIdentities(eq(IdType.USER), any(CrestQuery.class), any(IdSearchControl.class)))
                 .thenAnswer(call -> searchLdap(call.getArgument(1)));
+        Whitebox.setInternalState(IdUtils.class, "specialUsers", new HashSet<>());
+        PowerMockito.mockStatic(ServiceManager.class);
+        when(ServiceManager.isAMSDKEnabled()).thenReturn(false);
+        PowerMockito.whenNew(AMIdentityRepository.class).withArguments(REALM_DN, (SSOToken) null)
+                .thenReturn(repository);
+        PowerMockito.doCallRealMethod().when(IdUtils.class);
+        IdUtils.getIdentity(nullable(SSOToken.class), anyString(), eq(REALM_DN));
     }
 
     @Override
@@ -139,7 +145,7 @@ public class LoginStateLdapDnTest extends IdRepoTestBase {
         LoginState state = newLoginState(repository, ignoreProfile);
 
         assertTrue(searchUserProfile(state, USER_DN, indexType), "Full LDAP DN should resolve to the user profile");
-        assertEquals((String) Whitebox.getInternalState(state, "token"), USER_ID);
+        assertEquals((String) Whitebox.getInternalState(state, "token"), "jdoe");
         assertEquals(state.getUserDN(), USER_DN);
         assertEquals(authenticatedIdentity(state).getUniversalId(), USER_ID);
     }
@@ -165,6 +171,19 @@ public class LoginStateLdapDnTest extends IdRepoTestBase {
     }
 
     @Test
+    public void rejectsDistinctLdapDnPrincipalsForAnIgnoredProfile() throws Exception {
+        LoginState state = newLoginState(repository, true);
+        Set<Principal> principals = new LinkedHashSet<>();
+        principals.add(() -> USER_DN);
+        principals.add(() -> MISSING_DN);
+        Subject subject = new Subject(false, principals, Set.of(), Set.of());
+
+        assertFalse(Whitebox.invokeMethod(state, "searchUserProfile", subject, IndexType.SERVICE, "chain"));
+        verify(repository, never()).searchIdentities(eq(IdType.USER), any(CrestQuery.class),
+                any(IdSearchControl.class));
+    }
+
+    @Test
     public void rejectsAMissingRequiredProfile() throws Exception {
         LoginState state = newLoginState(repository, false);
 
@@ -173,13 +192,12 @@ public class LoginStateLdapDnTest extends IdRepoTestBase {
 
     @Test
     public void skipsDnLookupForAnOpenAmUniversalId() throws Exception {
-        AMIdentityRepository unusedRepository = mock(AMIdentityRepository.class);
-        LoginState state = newLoginState(unusedRepository, true);
+        LoginState state = newLoginState(repository, true);
         String existingId = "ID=jdoe,ou=user,dc=example,dc=com";
 
         assertTrue(searchUserProfile(state, existingId, IndexType.SERVICE));
         assertTrue(authenticatedIdentity(state).getUniversalId().equalsIgnoreCase(existingId));
-        verify(unusedRepository, never()).searchIdentities(eq(IdType.USER), any(CrestQuery.class),
+        verify(repository, never()).searchIdentities(eq(IdType.USER), any(CrestQuery.class),
                 any(IdSearchControl.class));
     }
 
@@ -189,7 +207,12 @@ public class LoginStateLdapDnTest extends IdRepoTestBase {
         IdSearchResults identities = new IdSearchResults(IdType.USER, REALM_DN);
         identities.setErrorCode(results.getErrorCode());
         for (Object name : results.getSearchResults()) {
-            identities.addResult(new AMIdentity(null, (String) name, IdType.USER, REALM_DN, null), Map.of());
+            AMIdentity identity = spy(new AMIdentity(null, (String) name, IdType.USER, REALM_DN, null));
+            doReturn(true).when(identity).isExists();
+            doReturn(true).when(identity).isActive();
+            doReturn(Set.of()).when(identity).getAttribute(anyString());
+            doReturn(Map.of()).when(identity).getAttributes(anySet());
+            identities.addResult(identity, Map.of());
         }
         return identities;
     }

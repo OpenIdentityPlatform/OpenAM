@@ -63,11 +63,14 @@ import com.sun.identity.sm.ServiceConfig;
 import com.sun.identity.sm.ServiceConfigManager;
 import com.sun.identity.sm.ServiceManager;
 import org.forgerock.guice.core.InjectorHolder;
+import org.forgerock.json.JsonPointer;
 import org.forgerock.openam.core.realms.Realm;
 import org.forgerock.openam.core.realms.RealmLookupException;
 import org.forgerock.openam.core.realms.RealmLookup;
 import org.forgerock.openam.ldap.LDAPUtils;
+import org.forgerock.openam.utils.CrestQuery;
 import org.forgerock.opendj.ldap.DN;
+import org.forgerock.util.query.QueryFilter;
 
 /**
  * The class defines some static utilities used by other components like policy
@@ -288,8 +291,9 @@ public final class IdUtils {
         }
         DN amsdkdnObject = LDAPUtils.newDN(amsdkdn);
 
+        boolean hasUniversalIdPrefix = amsdkdn.regionMatches(true, 0, "id=", 0, 3);
         // Try constructing the identity object
-        if (amsdkdn.toLowerCase().startsWith("id=")) {
+        if (hasUniversalIdPrefix) {
             try {
                 return (new AMIdentity(amsdkdnObject, token));
             } catch (IdRepoException ide) {
@@ -307,6 +311,22 @@ public final class IdUtils {
         if (specialUsers.contains(DNUtils.normalizeDN(amsdkdn))) {
             return new AMIdentity(amsdkdnObject, token, LDAPUtils.rdnValueFromDn(
                     amsdkdnObject), IdType.USER, ROOT_SUFFIX);
+        }
+
+        if (realm != null && !hasUniversalIdPrefix) {
+            try {
+                AMIdentityRepository repository = new AMIdentityRepository(realm, token);
+                CrestQuery query = new CrestQuery(QueryFilter.equalTo(new JsonPointer("/distinguishedName"), amsdkdn));
+                IdSearchResults results = repository.searchIdentities(IdType.USER, query, new IdSearchControl());
+                if (results != null && results.getErrorCode() == IdSearchResults.SUCCESS) {
+                    Set<?> identities = results.getSearchResults();
+                    if (identities.size() == 1) {
+                        return (AMIdentity) identities.iterator().next();
+                    }
+                }
+            } catch (IdRepoException | SSOException e) {
+                debug.message("Unable to resolve the authenticated user by LDAP DN", e);
+            }
         }
 
         // Since "amsdkdn" is not a UUID, check if realm has AMSDK configured
