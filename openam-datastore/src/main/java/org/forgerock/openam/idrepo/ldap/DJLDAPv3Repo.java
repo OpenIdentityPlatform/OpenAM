@@ -13,7 +13,7 @@
  *
  * Copyright 2013-2016 ForgeRock AS.
  * Portions Copyright 2016 Nomura Research Institute, Ltd.
- * Portions copyright 2019-2026 3A Systems LLC.
+ * Portions Copyright 2019-2026 3A Systems, LLC.
  */
 package org.forgerock.openam.idrepo.ldap;
 
@@ -118,6 +118,7 @@ import com.sun.identity.sm.SchemaType;
 public class DJLDAPv3Repo extends IdRepo implements IdentityMovedOrRenamedListener {
 
     private static final String CLASS_NAME = DJLDAPv3Repo.class.getName();
+    private static final String DN_CACHE_MISS = "";
     private static final Debug DEBUG = Debug.getInstance("DJLDAPv3Repo");
     /**
      * Maps psearchids to persistent search connections, so different datastore instances can share the same psearch
@@ -183,6 +184,8 @@ public class DJLDAPv3Repo extends IdRepo implements IdentityMovedOrRenamedListen
     private volatile Schema schema;
     //provides a cache for DNs (if enabled), because an entry tends to be requested in bursts.
     private Cache dnCache;
+    // Guarded by the DN cache lock.
+    private long dnCacheGeneration;
     // provides a switch to enable/disable the dnCache
     private boolean dnCacheEnabled = false;
 
@@ -2203,21 +2206,37 @@ public class DJLDAPv3Repo extends IdRepo implements IdentityMovedOrRenamedListen
         idRepoListener = null;
     }
 
-    /**
-     * Called if an identity has been renamed or moved within the identity store.
-     * @param previousDN The DN of the identity before the move or rename
-     */
+    @Override
     public void identityMovedOrRenamed(DN previousDN) {
+        // A move or rename can turn a cached miss into a match.
+        evictDNCacheEntries(previousDN, true);
+    }
 
-        if (dnCacheEnabled) {
-            String name = LDAPUtils.getName(previousDN);
-            for (IdType idType : getSupportedTypes()) {
-                String previousId =  generateDNCacheKey(name, idType);
-                Object previousDn = dnCache.remove(previousId);
-                if (DEBUG.messageEnabled() && previousDn != null) {
-                    DEBUG.message("Removed " + previousId + " from DN Cache");
+    @Override
+    public void identityDeleted(DN deletedDN) {
+        evictDNCacheEntries(deletedDN, false);
+    }
+
+    private void evictDNCacheEntries(DN affectedDN, boolean evictMisses) {
+        if (!dnCacheEnabled) {
+            return;
+        }
+
+        List<Object> matchingKeys = new ArrayList<>();
+        synchronized (dnCache) {
+            dnCacheGeneration++;
+            Map<?, ?> cachedLookups = dnCache;
+            for (Map.Entry<?, ?> lookup : cachedLookups.entrySet()) {
+                Object cachedDn = lookup.getValue();
+                if (affectedDN.equals(cachedDn) || (evictMisses && DN_CACHE_MISS.equals(cachedDn))) {
+                    matchingKeys.add(lookup.getKey());
                 }
             }
+            // Cache.remove also unlinks each matching entry from the LRU list.
+            matchingKeys.forEach(dnCache::remove);
+        }
+        if (DEBUG.messageEnabled() && !matchingKeys.isEmpty()) {
+            DEBUG.message("Removed " + matchingKeys + " from DN Cache");
         }
     }
 
@@ -2368,19 +2387,24 @@ public class DJLDAPv3Repo extends IdRepo implements IdentityMovedOrRenamedListen
 
     private String getDN(IdType type, String name, boolean shouldGenerate, String searchAttr) throws IdRepoException {
 
+        String cacheKey = dnCacheEnabled ? generateDNCacheKey(name, type) : null;
         Object cachedDn = null;
+        long cacheGeneration = 0;
         if (dnCacheEnabled) {
-            cachedDn = dnCache.get(generateDNCacheKey(name, type));
+            synchronized (dnCache) {
+                cachedDn = dnCache.get(cacheKey);
+                cacheGeneration = dnCacheGeneration;
+            }
         }
         if (cachedDn != null) {
-        	if ("".equals(cachedDn)) {
-        		throw new IdentityNotFoundException(IdRepoBundle.BUNDLE_NAME, IdRepoErrorCode.TYPE_NOT_FOUND,
+            if (DN_CACHE_MISS.equals(cachedDn)) {
+                throw new IdentityNotFoundException(IdRepoBundle.BUNDLE_NAME, IdRepoErrorCode.TYPE_NOT_FOUND,
                         ResultCode.CLIENT_SIDE_NO_RESULTS_RETURNED,
                         new Object[]{name, type.getName()});
-        	}
-        	return cachedDn.toString();
+            }
+            return cachedDn.toString();
         }
-        String dn = null;
+        DN dn = null;
         DN searchBase = getBaseDN(type);
 
         if (shouldGenerate) {
@@ -2418,14 +2442,12 @@ public class DJLDAPv3Repo extends IdRepo implements IdentityMovedOrRenamedListen
             if (entry == null) {
                 DEBUG.message("DJLDAPv3Repo.getDN: Unable to find entry with name: " + name + " under searchbase: " + searchBase
                         + " with scope: " + defaultScope);
-                if (dnCacheEnabled) {
-                    dnCache.put(generateDNCacheKey(name, type), "");
-                }
+                cacheDN(cacheKey, DN_CACHE_MISS, cacheGeneration);
                 throw new IdentityNotFoundException(IdRepoBundle.BUNDLE_NAME, IdRepoErrorCode.TYPE_NOT_FOUND,
                         ResultCode.CLIENT_SIDE_NO_RESULTS_RETURNED,
                         new Object[]{name, type.getName()});
             }
-            dn = entry.getName().toString();
+            dn = entry.getName();
         } catch (LdapException ere) {
             DEBUG.error("DJLDAPv3Repo.getDN: An error occurred while querying entry DN", ere);
             handleErrorResult(ere);
@@ -2437,10 +2459,19 @@ public class DJLDAPv3Repo extends IdRepo implements IdentityMovedOrRenamedListen
             IOUtils.closeIfNotNull(conn);
         }
 
+        cacheDN(cacheKey, dn, cacheGeneration);
+        return dn == null ? null : dn.toString();
+    }
+
+    private void cacheDN(String cacheKey, Object dn, long cacheGeneration) {
         if (dnCacheEnabled) {
-            dnCache.put(generateDNCacheKey(name, type), dn);
+            synchronized (dnCache) {
+                // An LDAP change may have arrived while this search was in progress.
+                if (dnCacheGeneration == cacheGeneration) {
+                    dnCache.put(cacheKey, dn);
+                }
+            }
         }
-        return dn;
     }
 
     private Filter getObjectClassFilter(IdType type) {
