@@ -16,6 +16,7 @@
 
 package org.forgerock.openam.idrepo.ldap;
 
+import static java.util.concurrent.TimeUnit.MINUTES;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -49,6 +50,7 @@ import com.sun.identity.authentication.service.AMAuthErrorCode;
 import com.sun.identity.authentication.service.AuthD;
 import com.sun.identity.authentication.service.AuthException;
 import com.sun.identity.authentication.service.LoginState;
+import com.sun.identity.common.DNUtils;
 import com.sun.identity.common.ISLocaleContext;
 import com.sun.identity.idm.AMIdentity;
 import com.sun.identity.idm.AMIdentityRepository;
@@ -85,6 +87,7 @@ public class LoginStateLdapDnTest extends IdRepoTestBase {
     private static final String USER_DN = "CN=Jane Doe,OU=People,DC=example,DC=com";
     private static final String USER_ID = "id=jdoe,ou=user,dc=example,dc=com";
     private static final String MISSING_DN = "CN=No Profile,OU=People,DC=example,DC=com";
+    private static final String INVALID_ATTEMPTS_ATTR = "sunAMAuthInvalidAttemptsData";
 
     private AMIdentityRepository repository;
 
@@ -162,12 +165,39 @@ public class LoginStateLdapDnTest extends IdRepoTestBase {
     }
 
     @Test
+    public void checksPersistedLockoutOnTheResolvedIgnoredProfile() throws Exception {
+        LoginState state = newLoginState(repository, true);
+        configurePersistedLockout(state);
+        assertTrue(searchUserProfile(state, USER_DN, IndexType.SERVICE));
+        AMIdentity identity = authenticatedIdentity(state);
+        AuthD auth = AuthD.getAuth();
+        doReturn(identity).when(auth).getIdentity(IdType.USER, DNUtils.normalizeDN(USER_DN), REALM_DN);
+
+        long lockedAt = System.currentTimeMillis();
+        String counter = "<InvalidPassword><InvalidCount>1</InvalidCount>"
+                + "<LastInvalidAt>" + lockedAt + "</LastInvalidAt>"
+                + "<LockedoutAt>" + lockedAt + "</LockedoutAt>"
+                + "<ActualLockoutDuration>" + MINUTES.toMillis(10) + "</ActualLockoutDuration></InvalidPassword>";
+        doReturn(Set.of(counter)).when(identity).getAttribute(INVALID_ATTEMPTS_ATTR);
+
+        assertTrue(isLockedOut(state));
+        verify(auth, never()).getIdentity(eq(IdType.USER), anyString(), eq(REALM_DN));
+    }
+
+    @Test
     public void usesFallbackForAnIgnoredProfileOnLookupMiss() throws Exception {
         LoginState state = newLoginState(repository, true);
+        configurePersistedLockout(state);
+        AuthD auth = AuthD.getAuth();
+        String normalizedDn = DNUtils.normalizeDN(MISSING_DN);
+        when(auth.getIdentity(IdType.USER, normalizedDn, REALM_DN))
+                .thenThrow(new AuthException(AMAuthErrorCode.AUTH_PROFILE_ERROR, null));
 
         assertTrue(searchUserProfile(state, MISSING_DN, IndexType.SERVICE));
         assertEquals(state.getUserDN(), MISSING_DN);
         assertEquals(authenticatedIdentity(state).getName(), "No Profile");
+        assertFalse(isLockedOut(state));
+        verify(auth).getIdentity(IdType.USER, normalizedDn, REALM_DN);
     }
 
     @Test
@@ -199,6 +229,21 @@ public class LoginStateLdapDnTest extends IdRepoTestBase {
         assertTrue(authenticatedIdentity(state).getUniversalId().equalsIgnoreCase(existingId));
         verify(repository, never()).searchIdentities(eq(IdType.USER), any(CrestQuery.class),
                 any(IdSearchControl.class));
+    }
+
+    private void configurePersistedLockout(LoginState state) {
+        doReturn(true).when(state).getLoginFailureLockoutMode();
+        doReturn(true).when(state).getLoginFailureLockoutStoreInDS();
+        doReturn(1).when(state).getLoginFailureLockoutCount();
+        doReturn(MINUTES.toMillis(5)).when(state).getLoginFailureLockoutTime();
+        doReturn(MINUTES.toMillis(10)).when(state).getLoginFailureLockoutDuration();
+        doReturn(INVALID_ATTEMPTS_ATTR).when(state).getInvalidAttemptsDataAttrName();
+    }
+
+    private boolean isLockedOut(LoginState state) throws Exception {
+        Class<?> lockoutClass = Class.forName("com.sun.identity.authentication.service.AMAccountLockout");
+        Object lockout = Whitebox.invokeConstructor(lockoutClass, state);
+        return Whitebox.invokeMethod(lockout, "isLockedOut");
     }
 
     private IdSearchResults searchLdap(CrestQuery query) throws Exception {

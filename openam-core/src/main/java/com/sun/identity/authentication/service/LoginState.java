@@ -281,6 +281,7 @@ public class LoginState {
     private long pageTimeOut = 60;
     private long lastCallbackSent = 0;
     private AMIdentity amIdentityUser = null;
+    private AMIdentity resolvedLdapIdentity;
     // error code
     private String errorCode = null;
     private String errorMessage = null;
@@ -927,6 +928,13 @@ public class LoginState {
             DEBUG.message("getUserDN: " + userDN);
         }
         return userDN;
+    }
+
+    /**
+     * Returns the LDAP identity resolved for an ignored profile, if found.
+     */
+    AMIdentity getResolvedLdapIdentity() {
+        return resolvedLdapIdentity;
     }
 
     /**
@@ -2489,6 +2497,7 @@ public class LoginState {
             AuthContext.IndexType indexType,
             String indexName
     ) throws AuthException {
+        resolvedLdapIdentity = null;
         Set<String> tokenSet = getTokenFromPrincipal(subject);
         // check for all users user authenticated as
         if (DEBUG.messageEnabled()) {
@@ -2531,15 +2540,15 @@ public class LoginState {
                     amIdentityUser = LazyConfig.AUTHD.getIdentity(IdType.USER, userDN, getOrgDN());
                 } else if (resolvedUser != null) {
                     amIdentityUser = resolvedUser;
+                    resolvedLdapIdentity = resolvedUser;
                 } else if (LDAPUtils.isDN(userDN) && userDN.regionMatches(true, 0, "id=", 0, 3)) {
-                	amIdentityUser = new AMIdentity(null, userDN);
-                	
-                	//set org match identity
-                    if(!amIdentityUser.getRealm().equals(qualifiedOrgDN)) {
-                    	orgDN = amIdentityUser.getRealm();
-                    	qualifiedOrgDN = orgDN;
+                    amIdentityUser = new AMIdentity(null, userDN);
+
+                    // set org match identity
+                    if (!amIdentityUser.getRealm().equals(qualifiedOrgDN)) {
+                        orgDN = amIdentityUser.getRealm();
+                        qualifiedOrgDN = orgDN;
                     }
-                    
                 } else {
                     amIdentityUser = new AMIdentity(null, userDN, IdType.USER, getOrgDN(), null);
                 }
