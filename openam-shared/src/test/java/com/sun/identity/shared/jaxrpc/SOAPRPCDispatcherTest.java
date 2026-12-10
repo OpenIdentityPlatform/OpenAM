@@ -111,7 +111,8 @@ public class SOAPRPCDispatcherTest {
 
         verifyZeroInteractions(target);
         assertThat(response.getStatus()).isEqualTo(500);
-        assertThat(body(response)).contains("<faultcode>env:MustUnderstand</faultcode>")
+        assertThat(body(response)).contains("<faultcode>env:MustUnderstand</faultcode>",
+                        "<faultstring>SOAP must understand error</faultstring>")
                 .doesNotContain("<detail>");
     }
 
@@ -176,28 +177,26 @@ public class SOAPRPCDispatcherTest {
     @DataProvider
     public Object[][] invalidRequests() {
         return new Object[][] {
-            {"<broken", "Request cannot be parsed"},
-            {requestWithHeader("<h:metadata env:mustUnderstand=\"invalid\"/>"),
-                "Illegal value of SOAP mustUnderstand attribute"},
-            {request("noSuchMethod"), "unrecognized operation: {http://isp.com/wsdl}noSuchMethod"},
-            {request("implementationOnly"), "unrecognized operation: {http://isp.com/wsdl}implementationOnly"},
-            {request("toString"), "unrecognized operation: {http://isp.com/wsdl}toString"},
-            {request("staticOperation"), "unrecognized operation: {http://isp.com/wsdl}staticOperation"},
-            {request("checkForLocal", "extra"), "unexpected argument 1"},
-            {request("collect", "head", "7"), "argument 2: expected int"},
-            {request("collect", null, null, null, null, null, null, null, "array"),
-                "unsupported parameter type [Ljava.lang.String;"},
-            {request("unsupportedPrimitive"), "unsupported parameter type long"}
+            {"<broken"},
+            {requestWithHeader("<h:metadata env:mustUnderstand=\"invalid\"/>")},
+            {request("noSuchMethod")},
+            {request("implementationOnly")},
+            {request("toString")},
+            {request("staticOperation")},
+            {request("checkForLocal", "extra")},
+            {request("collect", "head", "7")},
+            {request("collect", null, null, null, null, null, null, null, "array")},
+            {request("unsupportedPrimitive")}
         };
     }
 
     @Test(dataProvider = "invalidRequests")
-    public void returnsClientFaultWithoutInvokingTheTarget(String xml, String diagnostic) {
+    public void returnsGenericClientFaultWithoutInvokingTheTarget(String xml) {
         ExtendedEndpoint target = mock(ExtendedEndpoint.class);
         Response response = dispatch(new SOAPRPCDispatcher(Endpoint.class, target), xml);
         assertThat(response.getStatus()).isEqualTo(500);
         assertThat(body(response)).startsWith(SOAPClient.ENVELOPE)
-                .contains("<faultcode>env:Client</faultcode>", "<faultstring>" + diagnostic + "</faultstring>")
+                .contains("<faultcode>env:Client</faultcode>", "<faultstring>Invalid SOAP-RPC request</faultstring>")
                 .doesNotContain("<detail>");
         verifyZeroInteractions(target);
     }

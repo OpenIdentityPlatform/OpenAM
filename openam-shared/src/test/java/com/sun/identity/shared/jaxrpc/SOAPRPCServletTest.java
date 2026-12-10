@@ -62,12 +62,12 @@ public class SOAPRPCServletTest {
     }
 
     @Test
-    public void postPreservesSoapFaultBody() throws Exception {
+    public void postReturnsGenericSoapFaultForUnknownOperation() throws Exception {
         Exchange exchange = new Exchange("POST", "/Probe", null, "missing");
         exchange.service(servlet(route("Probe", ProbeTarget.class)));
         exchange.assertResponse(500, "text/xml; charset=utf-8", SOAPRPCFaultWriter.clientFault(
                 SOAPRPCResponseWriter.envelopeFor(Probe.class),
-                "unrecognized operation: {http://isp.com/wsdl}missing"));
+                "Invalid SOAP-RPC request"));
     }
 
     @DataProvider

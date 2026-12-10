@@ -74,7 +74,7 @@ public class SOAPRPCServlet extends HttpServlet {
                         || !Modifier.isPublic(modifiers) || Modifier.isAbstract(modifiers)) {
                     throw invalidConfiguration("invalid endpoint types for " + name, null);
                 }
-                configured.put("/" + name, new Endpoint(endpoint, implementation.getConstructor()));
+                configured.put("/" + name, new Endpoint(name, endpoint, implementation.getConstructor()));
             } catch (ReflectiveOperationException | LinkageError failure) {
                 throw invalidConfiguration("cannot resolve endpoint " + name, failure);
             }
@@ -125,18 +125,15 @@ public class SOAPRPCServlet extends HttpServlet {
     public void doGet(HttpServletRequest request, HttpServletResponse response) throws ServletException {
         String path = request.getPathInfo();
         boolean root = path == null || path.isEmpty() || "/".equals(path);
-        if ("wsdl".equalsIgnoreCase(request.getQueryString()) || (!root && !routes.containsKey(path))) {
+        Endpoint endpoint = routes.get(path);
+        if ("wsdl".equalsIgnoreCase(request.getQueryString()) || (!root && endpoint == null)) {
             notFound(response);
             return;
         }
-        String status = root ? routes.keySet().stream().map(SOAPRPCServlet::active).collect(joining("<br>"))
-                : active(path);
+        String status = root ? routes.values().stream().map(Endpoint::activeStatus).collect(joining("<br>"))
+                : endpoint.activeStatus();
         write(response, SC_OK, "text/html; charset=utf-8",
                 ("<html><body>" + status + "</body></html>").getBytes(UTF_8));
-    }
-
-    private static String active(String path) {
-        return path.substring(1) + ": ACTIVE";
     }
 
     private ServletException invalidConfiguration(String reason, Throwable cause) {
@@ -163,13 +160,19 @@ public class SOAPRPCServlet extends HttpServlet {
     }
 
     private static final class Endpoint {
+        private final String name;
         private final Class<?> type;
         private final Constructor<?> constructor;
         private SOAPRPCDispatcher dispatcher;
 
-        private Endpoint(Class<?> type, Constructor<?> constructor) {
+        private Endpoint(String name, Class<?> type, Constructor<?> constructor) {
+            this.name = name;
             this.type = type;
             this.constructor = constructor;
+        }
+
+        private String activeStatus() {
+            return name + ": ACTIVE";
         }
 
         private synchronized SOAPRPCDispatcher dispatcher() throws ReflectiveOperationException {

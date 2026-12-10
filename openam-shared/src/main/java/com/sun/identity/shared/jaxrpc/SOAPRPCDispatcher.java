@@ -85,12 +85,11 @@ public final class SOAPRPCDispatcher {
                     : SOAPRPCResponseWriter.result(envelope, operation, returnType, value);
             return new Response(SUCCESS_STATUS, body);
         } catch (SOAPRPCDecodingException failure) {
-            String diagnostic = failure.getMessage();
             DEBUG.warning("SOAP-RPC client fault for " + endpointName + "." + forLog(operation)
-                    + ": " + forLog(diagnostic));
+                    + ": " + forLog(failure.getMessage()));
             byte[] body = failure.isMustUnderstand()
-                    ? SOAPRPCFaultWriter.mustUnderstandFault(envelope, diagnostic)
-                    : SOAPRPCFaultWriter.clientFault(envelope, diagnostic);
+                    ? SOAPRPCFaultWriter.mustUnderstandFault(envelope, "SOAP must understand error")
+                    : SOAPRPCFaultWriter.clientFault(envelope, "Invalid SOAP-RPC request");
             return new Response(FAULT_STATUS, body);
         } catch (InvocationTargetException failure) {
             return targetFailure(operations.get(operation), failure.getCause());
