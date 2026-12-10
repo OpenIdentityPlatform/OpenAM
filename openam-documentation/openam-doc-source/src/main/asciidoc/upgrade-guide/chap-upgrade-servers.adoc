@@ -40,6 +40,10 @@ If you maintain a custom WAR, copy the `jaxrpc`, `AssertionManagerServlet`, `FSA
 Copy the corresponding `<servlet-mapping>` entries for `+/jaxrpc/*+`, `+/AssertionManagerServlet/*+`, `+/FSAssertionManagerServlet/*+`, and `+/SecurityTokenManagerServlet/*+`.
 Remove any exact mappings for the seven migrated OpenAM routes, such as `/jaxrpc/SMSObjectIF`. The prefix mappings let `SOAPRPCServlet` read the endpoint name from `getPathInfo()`.
 
+Copy the `JAXRPCRequestFilter` declaration and its complete `<filter-mapping>` for `+/jaxrpc/*+` from the new `WEB-INF/web.xml`.
+Include all five dispatch types (`REQUEST`, `FORWARD`, `INCLUDE`, `ASYNC`, and `ERROR`). The filter provides the request context used to authorize remote notification registration and deregistration.
+During the upgrade rehearsal, verify that the remote servers and agents you use can register and deregister their notification URLs.
+
 In a custom `WEB-INF/jaxrpc-ri-runtime.xml`, remove the seven migrated OpenAM endpoint entries and retain the complete `IdentityServices` entry.
 
 For each custom RI endpoint, keep or add a mapping in `WEB-INF/web.xml` from its original URL to the appropriate RI servlet. For example, map `/jaxrpc/CustomEndpoint` exactly to an RI servlet when `/jaxrpc/*` is mapped to `SOAPRPCServlet`. Declare the RI servlet under a distinct name if needed, and keep the seven migrated OpenAM routes on `SOAPRPCServlet`. Preserve each custom endpoint's RI descriptor entry, implementation, generated artifacts, and any filters or access checks. During the upgrade rehearsal, make a SOAP call to each custom endpoint at its original URL and check its WSDL if it publishes one.
