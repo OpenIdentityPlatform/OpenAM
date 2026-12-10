@@ -351,7 +351,16 @@
     <servlet>
         <description>jaxrpc</description>
         <servlet-name>jaxrpc</servlet-name>
-        <servlet-class>com.sun.xml.rpc.server.http.JAXRPCServlet</servlet-class>
+        <servlet-class>com.sun.identity.shared.jaxrpc.SOAPRPCServlet</servlet-class>
+        <init-param>
+            <param-name>endpoints</param-name>
+            <param-value>
+                SMSObjectIF com.sun.identity.sm.jaxrpc.SMSObjectIF com.sun.identity.sm.jaxrpc.SMSJAXRPCObjectImpl
+                DirectoryManagerIF com.iplanet.am.sdk.remote.DirectoryManagerIF com.iplanet.am.sdk.remote.DirectoryManagerImpl
+                EntityObjectIF com.sun.identity.entity.EntityObjectIF com.sun.identity.entity.EntityObjectImpl
+                LibertyManagerIF com.sun.liberty.jaxrpc.LibertyManagerIF com.sun.liberty.jaxrpc.LibertyManagerImpl
+            </param-value>
+        </init-param>
     </servlet>
     <servlet>
         <servlet-name>SMSServlet</servlet-name>
@@ -442,16 +451,34 @@
         <description>AssertionManagerServlet</description>
         <servlet-name>AssertionManagerServlet</servlet-name>
         <servlet-class>com.sun.identity.saml.servlet.AssertionManagerServlet</servlet-class>
+        <init-param>
+            <param-name>endpoints</param-name>
+            <param-value>
+                AssertionManagerIF com.sun.identity.saml.AssertionManagerIF com.sun.identity.saml.AssertionManagerImpl
+            </param-value>
+        </init-param>
     </servlet>
     <servlet>
         <description>FSAssertionManagerServlet</description>
         <servlet-name>FSAssertionManagerServlet</servlet-name>
         <servlet-class>com.sun.identity.federation.services.FSAssertionManagerServlet</servlet-class>
+        <init-param>
+            <param-name>endpoints</param-name>
+            <param-value>
+                FSAssertionManagerIF com.sun.identity.federation.services.FSAssertionManagerIF com.sun.identity.federation.services.FSAssertionManagerImpl
+            </param-value>
+        </init-param>
     </servlet>
     <servlet>
         <description>SecurityTokenManagerServlet</description>
         <servlet-name>SecurityTokenManagerServlet</servlet-name>
         <servlet-class>com.sun.identity.liberty.ws.security.SecurityTokenManagerServlet</servlet-class>
+        <init-param>
+            <param-name>endpoints</param-name>
+            <param-value>
+                SecurityTokenManagerIF com.sun.identity.liberty.ws.security.SecurityTokenManagerIF com.sun.identity.liberty.ws.security.SecurityTokenManagerImpl
+            </param-value>
+        </init-param>
     </servlet>
     <servlet>
         <servlet-name>preLoginHandler</servlet-name>

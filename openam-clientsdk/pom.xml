@@ -119,7 +119,6 @@
                             <include>org.openidentityplatform.openam:openam-audit-context</include>
                             <include>org.openidentityplatform.openam:openam-shared</include>
                             <include>org.openidentityplatform.openam:openam-dtd-schema</include>
-                            <include>org.openidentityplatform.openam:openam-jaxrpc-schema</include>
                             <include>org.openidentityplatform.openam:openam-ldap-utils</include>
                             <include>org.openidentityplatform.openam:openam-liberty-schema</include>
                             <include>org.openidentityplatform.openam:openam-mib-schema</include>
@@ -433,18 +432,6 @@
                             </excludes>
                         </filter>
                         <filter>
-                            <artifact>org.openidentityplatform.openam:openam-jaxrpc-schema</artifact>
-                            <includes>
-                                <include>com/iplanet/sso/**</include>
-                                <include>com/sun/identity/liberty/ws/security/**</include>
-                                <include>com/sun/identity/saml/**</include>
-                                <include>com/sun/identity/sm/*</include>
-                            </includes>
-                            <excludes>
-                                <exclude>com/sun/identity/liberty/ws/security/SecurityTokenException_SOAPBuilder*</exclude>
-                            </excludes>
-                        </filter>
-                        <filter>
                             <artifact>org.openidentityplatform.openam:OpenFM</artifact>
                             <includes>
                                 <include>famSTS.properties</include>
@@ -719,10 +706,6 @@
     </build>
 
     <dependencies>
-        <dependency>
-            <groupId>org.openidentityplatform.openam</groupId>
-            <artifactId>openam-jaxrpc-schema</artifactId>
-        </dependency>
         <dependency>
             <groupId>org.openidentityplatform.openam</groupId>
             <artifactId>openam-dtd-schema</artifactId>

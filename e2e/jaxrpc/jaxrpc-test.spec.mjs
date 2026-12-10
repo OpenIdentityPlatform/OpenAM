@@ -106,6 +106,31 @@ async function soapResult(page, response, responseName) {
   }, responseName);
 }
 
+const soapRpcRoutes = [
+  SMS_ENDPOINT,
+  "/jaxrpc/DirectoryManagerIF",
+  "/jaxrpc/EntityObjectIF",
+  "/jaxrpc/LibertyManagerIF",
+  "/AssertionManagerServlet/AssertionManagerIF",
+  "/FSAssertionManagerServlet/FSAssertionManagerIF",
+  "/SecurityTokenManagerServlet/SecurityTokenManagerIF",
+];
+
+for (const route of soapRpcRoutes) {
+  test(`${route} reports its status without publishing WSDL`, async ({ request }) => {
+    const url = `${OPENAM_BASE}${route}`;
+    const name = route.slice(route.lastIndexOf("/") + 1);
+    const status = await request.get(url, { maxRedirects: 0 });
+
+    expect(status.status()).toBe(200);
+    expect(status.headers()["content-type"]?.split(";")[0].trim().toLowerCase()).toBe("text/html");
+    expect(await status.body()).toEqual(Buffer.from(`<html><body>${name}: ACTIVE</body></html>`));
+
+    const wsdl = await request.get(`${url}?WSDL`, { maxRedirects: 0 });
+    expect(wsdl.status()).toBe(404);
+  });
+}
+
 test("SMSObjectIF.checkForLocal matches the recorded response", async ({ request }) => {
   const payload = await readFixture("checkForLocal__ok.request.xml");
   const response = await postSoap(request, SMS_ENDPOINT, payload);

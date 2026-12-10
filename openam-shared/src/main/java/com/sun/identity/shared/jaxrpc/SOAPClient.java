@@ -327,11 +327,12 @@ public class SOAPClient {
     throws Exception {
         // Send the SOAP request and get the response
         SOAPResponseObject response = call(message, cookies);
-        InputStream in_buf = response.getResponse();
-        
+        return decodeResponse(response.getResponse(), response.isException());
+    }
+
+    Object decodeResponse(InputStream in_buf, boolean isException) throws Exception {
         // Decode the output. Parse the document using SAX
-        SOAPContentHandler handler = new SOAPContentHandler(
-            response.isException());
+        SOAPContentHandler handler = new SOAPContentHandler(isException);
         try {
             SAXParser saxParser;
             if (debug.warningEnabled()) {

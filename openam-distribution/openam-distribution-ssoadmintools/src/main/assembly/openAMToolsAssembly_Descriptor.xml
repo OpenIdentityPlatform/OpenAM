@@ -22,7 +22,7 @@
 * your own identifying information:
 * "Portions Copyrighted [year] [name of copyright owner]"
 *
-* Portions Copyrighted 2019-2025 3A Systems, LLC
+* Portions Copyrighted 2019-2026 3A Systems, LLC
 -->
 <assembly xmlns="http://maven.apache.org/plugins/maven-assembly-plugin/assembly/1.1.0"
           xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
@@ -46,7 +46,6 @@
                 <include>org.openidentityplatform.openam:openam-federation-library</include>
                 <include>org.openidentityplatform.openam:OpenFM</include>
                 <include>org.openidentityplatform.openam:openam-dtd-schema</include>
-                <include>org.openidentityplatform.openam:openam-jaxrpc-schema</include>
                 <include>org.openidentityplatform.openam:openam-idsvcs-schema</include>
                 <include>org.openidentityplatform.openam:openam-liberty-schema</include>
                 <include>org.openidentityplatform.openam:openam-saml2-schema</include>

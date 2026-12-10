@@ -176,6 +176,11 @@ public final class CoreGoldenCases {
         edges.add(new GoldenCase(i, "getGroupFilterAndScope__faultAMRemoteExceptionNullArg",
                 "getGroupFilterAndScope", argumentsOf(generated, "getGroupFilterAndScope"), null,
                 new AMRemoteException("golden-message", "golden-code", 32, new String[] {"a1", null}), false));
+        // DirectoryManagerImpl.convertException passes null message arguments when the AMException
+        // has none or an empty array.
+        edges.add(new GoldenCase(i, "getGroupFilterAndScope__faultAMRemoteExceptionNoMessageArgs",
+                "getGroupFilterAndScope", argumentsOf(generated, "getGroupFilterAndScope"), null,
+                new AMRemoteException("golden-message", "golden-code", 32, null), false));
         // DirectoryManagerImpl.getAttributesByteValues1/2 return the byte[][] values of
         // getAttributesByteValues unchanged; the RI answers a JAXRPC.TIE.04 serialization fault.
         edges.add(new GoldenCase(i, "getAttributesByteValues1__resultByteArrayValues", "getAttributesByteValues1",
