@@ -1,0 +1,84 @@
+# The contents of this file are subject to the terms of the Common Development and
+# Distribution License (the License). You may not use this file except in compliance with the
+# License.
+#
+# You can obtain a copy of the License at legal/CDDLv1.0.txt. See the License for the
+# specific language governing permission and limitations under the License.
+#
+# When distributing Covered Software, include this CDDL Header Notice in each file and include
+# the License file at legal/CDDLv1.0.txt. If applicable, add the following below the CDDL
+# Header, with the fields enclosed by brackets [] replaced by your own identifying
+# information: "Portions copyright [year] [name of copyright owner]".
+#
+# Copyright 2026 3A Systems, LLC.
+
+name: PR base policy
+
+on:
+  pull_request_target:
+    types: [opened, reopened, edited]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.number }}
+  # Let a close and its reconciliation finish before handling another event.
+  cancel-in-progress: false
+
+jobs:
+  enforce-pr-base:
+    if: ${{ github.repository == 'OpenIdentityPlatform/OpenAM' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Close pull requests targeting disallowed branches
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.number }}
+          ALLOWED_PR_BASES: |
+            sustaining/15.2.x
+            master
+        run: |
+          is_allowed_base() {
+            grep -Fxq -- "$1" <<< "$ALLOWED_PR_BASES"
+          }
+
+          pr_endpoint="repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}"
+          base=$(gh api "$pr_endpoint" --jq 'select(.state == "open") | .base.ref')
+          if [[ -z "$base" ]] || is_allowed_base "$base"; then
+            exit 0
+          fi
+
+          closed_at=$(gh api --method PATCH "$pr_endpoint" -f state=closed --jq '.closed_at // empty')
+
+          # A retarget can land before the close. Recover only a closure attributed to GitHub Actions.
+          pull_request=$(gh api graphql \
+            -F owner="${GITHUB_REPOSITORY%/*}" -F repo="${GITHUB_REPOSITORY#*/}" -F number="$PR_NUMBER" \
+            -f query='query($owner: String!, $repo: String!, $number: Int!) {
+              repository(owner: $owner, name: $repo) {
+                pullRequest(number: $number) {
+                  state
+                  baseRefName
+                  closedAt
+                  timelineItems(last: 1, itemTypes: [CLOSED_EVENT, REOPENED_EVENT]) {
+                    nodes { ... on ClosedEvent { actor { __typename login } } }
+                  }
+                }
+              }
+            }' --jq '.data.repository.pullRequest')
+
+          if ! jq -e --arg closed_at "$closed_at" '
+            .state == "CLOSED" and .closedAt == $closed_at and
+            .timelineItems.nodes[0].actor == {"__typename": "Bot", "login": "github-actions"}
+          ' <<< "$pull_request" > /dev/null; then
+            exit 0
+          fi
+
+          current_base=$(jq -er '.baseRefName' <<< "$pull_request")
+          if is_allowed_base "$current_base"; then
+            gh api --method PATCH "$pr_endpoint" -f state=open --silent
+            printf 'Reopened PR #%s after its base changed to %s.\n' "$PR_NUMBER" "$current_base"
+          else
+            printf 'Closed PR #%s because its base branch %s is not allowed.\n' "$PR_NUMBER" "$current_base"
+          fi
