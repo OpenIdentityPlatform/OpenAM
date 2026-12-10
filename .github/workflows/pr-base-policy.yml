@@ -1,0 +1,48 @@
+# The contents of this file are subject to the terms of the Common Development and
+# Distribution License (the License). You may not use this file except in compliance with the
+# License.
+#
+# You can obtain a copy of the License at legal/CDDLv1.0.txt. See the License for the
+# specific language governing permission and limitations under the License.
+#
+# When distributing Covered Software, include this CDDL Header Notice in each file and include
+# the License file at legal/CDDLv1.0.txt. If applicable, add the following below the CDDL
+# Header, with the fields enclosed by brackets [] replaced by your own identifying
+# information: "Portions copyright [year] [name of copyright owner]".
+#
+# Copyright 2026 3A Systems, LLC.
+
+name: PR base policy
+
+on:
+  pull_request_target:
+    types: [opened, reopened, edited]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.number }}
+  cancel-in-progress: true
+
+jobs:
+  enforce-pr-base:
+    if: ${{ github.repository == 'OpenIdentityPlatform/OpenAM' }}
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Close pull requests targeting disallowed branches
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.number }}
+          ALLOWED_PR_BASES: |
+            sustaining/15.2.x
+            master
+        run: |
+          pr_endpoint="repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}"
+          base=$(gh api "$pr_endpoint" --jq 'select(.state == "open") | .base.ref')
+          if [[ -z "$base" ]] || grep -Fxq -- "$base" <<< "$ALLOWED_PR_BASES"; then
+            exit 0
+          fi
+
+          gh api --method PATCH "$pr_endpoint" -f state=closed --silent
+          printf 'Closed PR #%s because its base branch %s is not allowed.\n' "$PR_NUMBER" "$base"
