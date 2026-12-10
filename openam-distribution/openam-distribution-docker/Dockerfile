@@ -37,7 +37,7 @@ RUN if [ ! -f "$CATALINA_HOME/webapps/$OPENAM_PATH.war" ]; then echo file exists
 
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
- && apt-get install -y --no-install-recommends curl unzip \
+ && apt-get install -y --no-install-recommends curl unzip util-linux \
  && if [ -z "$VERSION" ] ; then VERSION="$(curl -i -o - --silent https://api.github.com/repos/OpenIdentityPlatform/OpenAM/releases/latest | grep -m1 "\"name\"" | cut -d\" -f4)"; fi \
  && if [ ! -f "$CATALINA_HOME/webapps/$OPENAM_PATH.war" ]; then echo file exists && curl -L https://github.com/OpenIdentityPlatform/OpenAM/releases/download/$VERSION/OpenAM-$VERSION.war --output $CATALINA_HOME/webapps/$OPENAM_PATH.war; fi \
  && if [ ! -f "/usr/openam/ssoconfiguratortools.zip" ]; then curl -L https://github.com/OpenIdentityPlatform/OpenAM/releases/download/$VERSION/SSOConfiguratorTools-$VERSION.zip --output /usr/openam/ssoconfiguratortools.zip; fi \
@@ -51,14 +51,22 @@ RUN apt-get update \
  && useradd -m -r -u 1001 -g root $OPENAM_USER \
  && install -d -o $OPENAM_USER $OPENAM_DATA_DIR \
  && chown -R $OPENAM_USER:root $CATALINA_HOME \
+ && unzip -p "$CATALINA_HOME/webapps/$OPENAM_PATH.war" META-INF/MANIFEST.MF | sed -n 's/^Implementation-Version: //p' | tr -d '\r' > /usr/openam/war-version \
+ && test -s /usr/openam/war-version \
  && apt-get remove -y --purge unzip \
  && rm -rf /var/lib/apt/lists/* \
- && sed -i '/<\/Host>/i \ \ \ \ <Valve className=\"org.apache.catalina.valves.RemoteIpValve\" httpServerPort=\"8080\" httpsServerPort=\"443\" />' $CATALINA_HOME/conf/server.xml
+ && sed -i '/<\/Host>/i \ \ \ \ <Valve className=\"org.apache.catalina.valves.RemoteIpValve\" httpServerPort=\"8080\" httpsServerPort=\"443\" />' $CATALINA_HOME/conf/server.xml \
+ && sed 's|<Connector port="8080" protocol="HTTP/1.1"|<Connector address="127.0.0.1" port="18080" protocol="HTTP/1.1"|' \
+    "$CATALINA_HOME/conf/server.xml" > "$CATALINA_HOME/conf/server-upgrade.xml" \
+ && grep -Fq '<Connector address="127.0.0.1" port="18080"' "$CATALINA_HOME/conf/server-upgrade.xml"
+
+COPY --chmod=755 Dockerfile-entrypoint.sh /usr/local/bin/openam-entrypoint
 
 USER $OPENAM_USER
 
 EXPOSE 8080/tcp
 
-HEALTHCHECK --interval=30s --timeout=30s --start-period=1s --retries=3 CMD curl -v -L --fail http://localhost:8080/$OPENAM_PATH/isAlive.jsp || exit 1
+HEALTHCHECK --interval=30s --timeout=30s --start-period=10m --start-interval=5s --retries=3 CMD curl -v -L --fail http://localhost:8080/$OPENAM_PATH/isAlive.jsp || exit 1
 
+ENTRYPOINT ["/usr/local/bin/openam-entrypoint"]
 CMD ["/usr/local/tomcat/bin/catalina.sh", "run"]

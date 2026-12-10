@@ -1,7 +1,7 @@
 <!-- Portions Copyright 2026 3A Systems, LLC. -->
 
 # How-to:
-Build docker image:
+Build the Docker image with `Dockerfile` and `Dockerfile-entrypoint.sh` in the same directory.
 
     docker build . -t openidentityplatform/openam --build-arg VERSION=OPENAM_RELEASE
 
@@ -11,3 +11,11 @@ Run the image with a named volume for the OpenAM configuration. Reuse the same v
         -v openam-data:/usr/openam/config openidentityplatform/openam
 
 See [Persist OpenAM Docker container data](../../openam-documentation/openam-doc-source/src/main/asciidoc/how-to/how-to-persist-openam-docker-container-data-between-restarts.adoc) for bind mounts, custom configuration paths, and the OpenAM 14.6.4 workaround.
+
+## Upgrade a persistent installation
+
+Review the target licenses and back up the configuration and data before replacing the container. Start the new image with the same hostname and volume. When an installed configuration needs migration, the container runs the unattended upgrade tool with license acceptance and then starts OpenAM on the normal HTTP port. The tool has a one-hour timeout by default. Set `OPENAM_AUTO_UPGRADE_TIMEOUT` to a duration such as `2h` for installations that need longer.
+
+For a shared configuration store, stop the other OpenAM nodes and start the chosen primary container first. Wait for the primary to finish and for the configuration to replicate before starting its peers. Set `OPENAM_AUTO_UPGRADE=false` if you need to use the Upgrade Wizard or run the upgrade tool yourself.
+
+If the migration fails or is interrupted, the container stops and leaves `.docker-upgrade-pending` in the configuration volume. Follow the [upgrade guide](../../openam-documentation/openam-doc-source/src/main/asciidoc/upgrade-guide/chap-upgrade-servers.adoc) to inspect the logs and restore the pre-upgrade data before retrying.
