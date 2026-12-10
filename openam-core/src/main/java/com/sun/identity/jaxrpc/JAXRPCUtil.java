@@ -37,110 +37,22 @@ import com.iplanet.sso.SSOToken;
 import com.sun.identity.security.AdminTokenAction;
 import com.sun.identity.shared.Constants;
 import com.sun.identity.shared.jaxrpc.JAXRPCHelper;
-import java.lang.reflect.Method;
-import java.rmi.RemoteException;
 import java.security.AccessController;
-import java.util.HashMap;
-import javax.xml.rpc.Stub;
 
 /**
- * The class <code>JAXRPCUtil</code> provides functions to get JAXRPC stubs to
- * a valid Identity Server. The function
- * <code>getRemoteStub(String serviceName)</code> returns a JAXRPC stub to the
- * service. It is expected that the service caches the stub and re-uses it until
- * the server has failed. Upon server failure, the service needs to call the
- * function <code>serverFailed
- * (String serviceName)</code>, and the next call
- * to <code>
- * getRemoteStub(String serviceName)</code> will check for next valid
- * server and will return a stub that is currently active or throws
- * <code>java.rmi.RemoteException</code> if no servers are available.
+ * Utilities for reporting SOAP service connection failures and obtaining an application SSO cookie.
  */
 public class JAXRPCUtil extends JAXRPCHelper {
 
-    private static HashMap remoteStubs = new HashMap();
-
     /**
-     * Returns a valid JAXRPC end point for the given service name. If no valid
-     * servers are found, it throws <code>java.rmi.RemoteException</code>.
-     */
-    public static Object getRemoteStub(String serviceName)
-            throws RemoteException {
-        Object answer = null;
-        if (serverFailed || (answer = remoteStubs.get(serviceName)) == null) {
-            answer = getValidStub(serviceName);
-            serverFailed = false;
-        }
-        return (answer);
-    }
-
-    /**
-     * Sets the service to be failed.
+     * Marks the current remote server as failed if its URL is a prefix of the service URL.
+     *
+     * @param serviceName the full URL of the service that could not be reached
      */
     public static void serverFailed(String serviceName) {
         if (serviceName.startsWith(validRemoteURL)) {
             serverFailed = true;
-        } else {
-            // Could be serviceName
-            remoteStubs.remove(serviceName);
         }
-    }
-
-    protected synchronized static Object getValidStub(String serviceName)
-            throws RemoteException {
-        Object stub = getServiceEndPoint(getValidURL(serviceName));
-        // Add to cache
-        remoteStubs.put(serviceName, stub);
-        return (stub);
-    }
-
-    protected static Object getServiceEndPoint(String iurl) {
-        if (debug.messageEnabled()) {
-            debug.message("JAXRPCUtil Endpoint URL: " + iurl);
-        }
-
-        // Obtaining the stub for JAX-RPC and setting the endpoint URL
-        Stub s = null;
-        try {
-            // Due to compilation errors, this function has been
-            // made to use reflections
-            Class imsClass = Class.forName(
-                "com.sun.identity.jaxrpc.IdentityManagementServices_Impl");
-            Object imsImpl = imsClass.newInstance();
-            Method method = null;
-            if (iurl.endsWith(SMS_SERVICE)) {
-                // Obtain the method "getSMSObjectIFPort" and invoke it
-                method = imsClass.getMethod("getSMSObjectIFPort",(Class[])null);
-            } // %%% Add other service names here
-
-            // Obtain the stub to be returned
-            s = (Stub)method.invoke(imsImpl, (Object[])null);
-        } catch (ClassNotFoundException cnfe) {
-            if (debug.warningEnabled()) {
-                debug.warning("JAXRPCUtil: unable to find class "
-                        + "IdentityManagementServices_Impl", cnfe);
-            }
-        } catch (InstantiationException ne) {
-            if (debug.warningEnabled()) {
-                debug.warning("JAXRPCUtil: unable to instantiate class "
-                        + "IdentityManagementServices_Impl", ne);
-            }
-        } catch (IllegalAccessException iae) {
-            if (debug.warningEnabled()) {
-                debug.warning("JAXRPCUtil: Illegal access to class "
-                        + "IdentityManagementServices_Impl", iae);
-            }
-        } catch (Throwable t) {
-            if (debug.warningEnabled()) {
-                debug.warning("JAXRPCUtil:getServiceEndPoint exception", t);
-            }
-        }
-
-        // Set the remote URL for the service
-        if (s != null) {
-            s._setProperty(javax.xml.rpc.Stub.ENDPOINT_ADDRESS_PROPERTY, iurl);
-        }
-        return (s);
     }
 
     /**

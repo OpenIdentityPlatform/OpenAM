@@ -32,6 +32,28 @@ ifndef::env-site[]
 For agents and tools, see xref:#chap-upgrade-components[Upgrading OpenAM Components].
 endif::[]
 
+[IMPORTANT]
+====
+The seven SOAP 1.1 RPC/encoded endpoints now run on `SOAPRPCServlet`. The document/literal endpoint at `/identityservices/IdentityServices` continues to use the JAX-RPC reference implementation (RI).
+
+If you maintain a custom WAR, copy the `jaxrpc`, `AssertionManagerServlet`, `FSAssertionManagerServlet`, and `SecurityTokenManagerServlet` definitions from the new `WEB-INF/web.xml`, including each `endpoints` init parameter.
+Copy the corresponding `<servlet-mapping>` entries for `+/jaxrpc/*+`, `+/AssertionManagerServlet/*+`, `+/FSAssertionManagerServlet/*+`, and `+/SecurityTokenManagerServlet/*+`.
+Remove any exact mappings for the seven migrated OpenAM routes, such as `/jaxrpc/SMSObjectIF`. The prefix mappings let `SOAPRPCServlet` read the endpoint name from `getPathInfo()`.
+
+In a custom `WEB-INF/jaxrpc-ri-runtime.xml`, remove the seven migrated OpenAM endpoint entries and retain the complete `IdentityServices` entry.
+
+For each custom RI endpoint, keep or add a mapping in `WEB-INF/web.xml` from its original URL to the appropriate RI servlet. For example, map `/jaxrpc/CustomEndpoint` exactly to an RI servlet when `/jaxrpc/*` is mapped to `SOAPRPCServlet`. Declare the RI servlet under a distinct name if needed, and keep the seven migrated OpenAM routes on `SOAPRPCServlet`. Preserve each custom endpoint's RI descriptor entry, implementation, generated artifacts, and any filters or access checks. During the upgrade rehearsal, make a SOAP call to each custom endpoint at its original URL and check its WSDL if it publishes one.
+
+The generated-stub helpers `getRemoteStub(String)`, `getValidStub(String)`, and `getServiceEndPoint(String)` have been removed from `com.sun.identity.jaxrpc.JAXRPCUtil`. Before upgrading, audit existing custom extensions and Java clients, including already compiled artifacts, for calls to these methods. Binaries compiled against the previous API can throw `NoSuchMethodError` when they invoke a removed method with the upgraded WAR or Client SDK. Update affected callers, rebuild them against the upgraded OpenAM API, and test them with the upgraded WAR or Client SDK before deployment.
+
+The `openam-jaxrpc-schema` module and its `wscompile`-generated classes, including `*_Tie`, `*_SOAPSerializer`, `*_SOAPBuilder`, and generated request and response structures, have been removed from the WAR, Client SDK, and administration tools. Audit the source code and already compiled extensions of custom integrations for references to these classes. Use the public Client SDK to call the standard OpenAM endpoints. For custom RI endpoints, supply your own generated artifacts and retain the RI descriptor entries and servlet mappings. The Client SDK build no longer resolves `javax.xml.ws:jaxws-api:2.3.1` or `javax.annotation:javax.annotation-api:1.3.2` through `openam-jaxrpc-schema`. Applications that use either API directly must declare the corresponding dependency.
+
+* A plain GET to one of the seven RPC/encoded endpoints returns HTTP 200. A GET with `?WSDL` returns HTTP 404.
+* An undeclared server error returns HTTP 500 with an `env:Server` SOAP fault whose fault string is `Internal Server Error`.
+* A request with malformed SOAP or unsupported arguments returns HTTP 500 with an `env:Client` SOAP fault. SOAP clients generated from the previous WSDL can encounter this fault if they send parameters without `xsi:type`, values passed by `href` reference or marked with `xsi:nil`, or set or list items of a type other than `xsd:string`.
+* When `AMIdentity.getServiceAttributesAscending` is called through the remote client SDK and a requested attribute has neither a value nor a default, an upgraded server returns an empty set for that attribute. A server still using the RI returns a SOAP fault for the same request. During a rolling upgrade, the result depends on which server answers the call.
+====
+
 [#upgrade-server]
 === Upgrade the Servers
 

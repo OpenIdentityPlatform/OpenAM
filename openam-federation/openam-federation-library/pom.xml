@@ -164,6 +164,19 @@
 
         <dependency>
             <groupId>org.openidentityplatform.openam</groupId>
+            <artifactId>openam-core</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>org.openidentityplatform.openam</groupId>
+            <artifactId>openam-core</artifactId>
+            <type>test-jar</type>
+            <scope>test</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>org.openidentityplatform.openam</groupId>
             <artifactId>openam-ldap-utils</artifactId>
         </dependency>
 

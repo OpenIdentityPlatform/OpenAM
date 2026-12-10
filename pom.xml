@@ -91,6 +91,7 @@
     <commons-beanutils.version>1.11.0</commons-beanutils.version>
     <commons-collections.version>3.2.2</commons-collections.version>
     <commons-digester.version>2.1</commons-digester.version>
+    <commons-lang.version>2.6</commons-lang.version>
     <commons-text.version>1.10.0</commons-text.version>
     <commons-logging.version>1.1.3</commons-logging.version>
     <commons-logging-api.version>1.1</commons-logging-api.version>
@@ -772,11 +773,6 @@
       </dependency>
       <dependency>
         <groupId>org.openidentityplatform.openam</groupId>
-        <artifactId>openam-jaxrpc-schema</artifactId>
-        <version>${project.version}</version>
-      </dependency>
-      <dependency>
-        <groupId>org.openidentityplatform.openam</groupId>
         <artifactId>openam-saml2-schema</artifactId>
         <version>${project.version}</version>
       </dependency>
@@ -1042,6 +1038,11 @@
         <version>${commons-digester.version}</version>
       </dependency>
       <dependency>
+        <groupId>commons-lang</groupId>
+        <artifactId>commons-lang</artifactId>
+        <version>${commons-lang.version}</version>
+      </dependency>
+      <dependency>
         <groupId>commons-logging</groupId>
         <artifactId>commons-logging</artifactId>
         <version>${commons-logging.version}</version>
@@ -1137,6 +1138,11 @@
         <groupId>org.glassfish.metro</groupId>
         <artifactId>wsit-impl</artifactId>
         <version>3.0.3</version>
+      </dependency>
+      <dependency>
+        <groupId>javax.annotation</groupId>
+        <artifactId>javax.annotation-api</artifactId>
+        <version>1.3.2</version>
       </dependency>
       <dependency>
         <groupId>javax.xml</groupId>
