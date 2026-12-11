@@ -62,9 +62,38 @@ RUN apt-get update \
 
 COPY --chmod=755 Dockerfile-entrypoint.sh /usr/local/bin/openam-entrypoint
 
+# Keep the HTTP health check on loopback when the HTTPS configuration is selected.
+RUN <<'EOF'
+set -eu
+cd "$CATALINA_HOME/conf"
+sed -f - server.xml > server-https.xml <<'SED'
+/^<Server /a\
+  <Listener className="org.apache.catalina.security.TLSCertificateReloadListener" />
+/<Connector port="8080"/s/port="8080"/port="8080" address="127.0.0.1"/
+/<Service name="Catalina">/a\
+    <Connector port="8443" protocol="org.apache.coyote.http11.Http11NioProtocol" \
+               sslImplementationName="org.apache.tomcat.util.net.jsse.JSSEImplementation" \
+               SSLEnabled="true">\
+        <SSLHostConfig>\
+            <Certificate certificateFile="/run/openam-tls/tls.crt" \
+                         certificateKeyFile="/run/openam-tls/tls.key" />\
+        </SSLHostConfig>\
+    </Connector>
+SED
+grep -Fq 'certificateFile="/run/openam-tls/tls.crt"' server-https.xml
+grep -Fq 'port="8080" address="127.0.0.1"' server-https.xml
+
+cat > "$CATALINA_HOME/bin/openam-https.sh" <<'SH'
+#!/bin/sh
+export CATALINA_OPTS="${CATALINA_OPTS:-} -Dorg.apache.catalina.startup.EXIT_ON_INIT_FAILURE=true"
+exec "$CATALINA_HOME/bin/catalina.sh" run -config conf/server-https.xml "$@"
+SH
+chmod 0755 "$CATALINA_HOME/bin/openam-https.sh"
+EOF
+
 USER $OPENAM_USER
 
-EXPOSE 8080/tcp
+EXPOSE 8080/tcp 8443/tcp
 
 HEALTHCHECK --interval=30s --timeout=30s --start-period=10m --start-interval=5s --retries=3 CMD curl -v -L --fail http://localhost:8080/$OPENAM_PATH/isAlive.jsp || exit 1
 

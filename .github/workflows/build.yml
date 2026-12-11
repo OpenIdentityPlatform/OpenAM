@@ -51,6 +51,12 @@ jobs:
          path: ~/.m2/repository
          key: ${{ runner.os }}-m2-repository-${{ hashFiles('**/pom.xml') }}
          restore-keys: ${{ runner.os }}-m2-repository
+    - name: Cache Cargo Tomcat installation
+      if: matrix.os == 'ubuntu-latest'
+      uses: actions/cache@v5
+      with:
+        path: openam-server/target/cargo/installs
+        key: ${{ runner.os }}-${{ runner.arch }}-cargo-tomcat-${{ matrix.java }}-${{ hashFiles('openam-server/pom.xml') }}
     - name: Set Integration Test Environment
       if: matrix.os == 'ubuntu-latest'
       run:  | 
