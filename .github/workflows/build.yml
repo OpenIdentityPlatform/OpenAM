@@ -121,9 +121,7 @@ jobs:
         with:
           images: |
             localhost:5000/${{ github.repository }}
-          tags: |
-            type=raw,value=latest
-            type=raw,value=${{ env.release_version }}
+          tags: type=raw,value=sha-${{ github.sha }}
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - name: Set up Docker Buildx
@@ -132,7 +130,10 @@ jobs:
           driver-opts: network=host
       - name: Prepare Dockerfile
         shell: bash
-        run: sed -i -E '/^#COPY openam-(server|distribution)\//s/^#//' ./openam-distribution/openam-distribution-docker/Dockerfile
+        run: |
+          docker_dir=./openam-distribution/openam-distribution-docker
+          cp "$docker_dir/Dockerfile-entrypoint.sh" .
+          sed -i -E '/^#COPY openam-(server|distribution)\//s/^#//' "$docker_dir/Dockerfile"
       - name: Build image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         continue-on-error: true
@@ -148,8 +149,10 @@ jobs:
 
       - name: Prepare environment
         shell: bash
+        env:
+          CANDIDATE_IMAGE: ${{ steps.meta.outputs.tags }}
         run: |
-          echo "OPENAM_IMAGE=localhost:5000/${GITHUB_REPOSITORY,,}:${{ env.release_version }}" >> $GITHUB_ENV
+          echo "OPENAM_IMAGE=$CANDIDATE_IMAGE" >> "$GITHUB_ENV"
           docker network create test-openam
           echo "127.0.0.1 openam.example.org sp.mycompany.org" | sudo tee -a /etc/hosts
 
@@ -372,6 +375,13 @@ jobs:
           docker rm -f openam-kdc >/dev/null 2>&1 || true
           docker network rm test-openam
 
+      - name: Upgrade from the published OpenAM image
+        # Docker Hub latest is from the main release line.
+        if: (github.base_ref || github.ref_name) != 'sustaining/15.2.x'
+        timeout-minutes: 20
+        shell: bash
+        run: bash e2e/docker-upgrade-test.sh "$OPENAM_IMAGE" "$GITHUB_SHA"
+
       - name: Docker multi-server test
         shell: bash
         run: |
@@ -379,7 +389,7 @@ jobs:
           docker network create test-openam
           
           echo "Starting OpenAM-1 container"
-          docker run --rm -it -d -h openam1.example.org --name=test-openam1 --network test-openam localhost:5000/${GITHUB_REPOSITORY,,}:${{ env.release_version }}
+          docker run --rm -it -d -h openam1.example.org --name=test-openam1 --network test-openam "$OPENAM_IMAGE"
           
           echo "Waiting for OpenAM-1 to be alive..."
           timeout 3m bash -c 'until docker inspect --format="{{json .State.Health.Status}}" test-openam1 | grep -q \"healthy\"; do sleep 10; done'
@@ -423,7 +433,7 @@ jobs:
           echo "Add another two OpenAM servers to the cluster"
           
           echo "Starting OpenAM-2 container..."
-          docker run --rm -it -d -h openam2.example.org --name=test-openam2 --network test-openam localhost:5000/${GITHUB_REPOSITORY,,}:${{ env.release_version }}
+          docker run --rm -it -d -h openam2.example.org --name=test-openam2 --network test-openam "$OPENAM_IMAGE"
           
           echo "waiting for OpenAM-2 to be alive..."
           timeout 3m bash -c 'until docker inspect --format="{{json .State.Health.Status}}" test-openam2 | grep -q \"healthy\"; do sleep 10; done'
@@ -471,7 +481,7 @@ jobs:
           docker inspect --format="{{json .State.Health.Status}}" test-openam2 | grep -q \"healthy\"
           
           echo "Starting OpenAM-3 container..."
-          docker run --rm -it -d -h openam3.example.org --name=test-openam3 --network test-openam localhost:5000/${GITHUB_REPOSITORY,,}:${{ env.release_version }}
+          docker run --rm -it -d -h openam3.example.org --name=test-openam3 --network test-openam "$OPENAM_IMAGE"
 
           echo "waiting for OpenAM-3 to be alive..."
           timeout 3m bash -c 'until docker inspect --format="{{json .State.Health.Status}}" test-openam3 | grep -q \"healthy\"; do sleep 10; done'
