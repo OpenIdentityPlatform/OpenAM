@@ -226,9 +226,9 @@ class AMAccountLockout {
      * @return <code>true</code> if account is locked.
      */
     public boolean isLockedOut() {
-        // has this user been locked out.
         final String userDN = loginState.getUserDN();
-        return isLockedOut((userDN==null)?loginState.getUserToken():userDN);
+        return isLockedOut(userDN == null ? loginState.getUserToken() : userDN,
+                loginState.getResolvedLdapIdentity());
     }
 
     /**
@@ -239,6 +239,10 @@ class AMAccountLockout {
      * @return <code>true</code> if account is locked.
      */
     public boolean isLockedOut(String userName) {
+        return isLockedOut(userName, null);
+    }
+
+    private boolean isLockedOut(String userName, AMIdentity resolvedIdentity) {
         if (!isAccountLockout.isLockoutEnabled()) {
             return false;
         }
@@ -248,7 +252,7 @@ class AMAccountLockout {
         try {
             if (isAccountLockout.isMemoryLocking()
                     || (isAccountLockout.getStoreInvalidAttemptsInDS() && isAccountLockout.hasMemoryLockouts())) {
-                locked = isMemoryLockout(normUserDN);
+                locked = isMemoryLockout(normUserDN, resolvedIdentity);
             }
         } catch (Exception e) {
             if (DEBUG.messageEnabled()) {
@@ -258,13 +262,14 @@ class AMAccountLockout {
         return locked;
     }
 
-    private boolean isMemoryLockout(String aUserName) {
+    private boolean isMemoryLockout(String aUserName, AMIdentity resolvedIdentity) {
         boolean locked = false;
         try {
             String userDN;
             AMIdentity amIdentity = null;
             if (isAccountLockout.getStoreInvalidAttemptsInDS()) {
-                amIdentity = AuthD.getAuth().getIdentity(IdType.USER, aUserName, loginState.getOrgDN());
+                amIdentity = resolvedIdentity != null ? resolvedIdentity
+                        : AuthD.getAuth().getIdentity(IdType.USER, aUserName, loginState.getOrgDN());
                 userDN = normalizeDN(IdentityUtils.getDN(amIdentity));
             } else {
                 userDN = aUserName;
