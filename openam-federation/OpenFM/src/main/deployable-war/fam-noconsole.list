@@ -1319,7 +1319,6 @@
 ./WEB-INF/template/sms/SunAMClientData.xml
 ./WEB-INF/template/sms/defaultDelegationPolicies.xml
 ./WEB-INF/template/sms/serverconfig.xml
-./WEB-INF/wsdl/IdentityManagementServices.wsdl
 ./WEB-INF/wsdl/IdentityServices.wsdl
 ./WEB-INF/wsdl/famsts.wsdl
 ./WEB-INF/wsdl/sts_schema.xsd

@@ -28,7 +28,7 @@
 
 /**
  * Portions Copyrighted 2013 ForgeRock AS
- * Portions Copyrighted 2025 3A Systems LLC.
+ * Portions Copyrighted 2025-2026 3A Systems LLC.
  */
 package com.sun.identity.classloader;
 
@@ -186,7 +186,6 @@ public class FAMClassLoader {
         "openam-dtd-schema-11.0.0-SNAPSHOT.jar",
         "openam-entitlements-11.0.0-SNAPSHOT.jar",
         "openam-idsvcs-schema-11.0.0-SNAPSHOT.jar",
-        "openam-jaxrpc-schema-11.0.0-SNAPSHOT.jar",
         "openam-liberty-schema-11.0.0-SNAPSHOT.jar",
         "openam-rest-11.0.0-SNAPSHOT.jar",
         "openam-saml2-schema-11.0.0-SNAPSHOT.jar",

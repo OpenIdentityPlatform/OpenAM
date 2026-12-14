@@ -39,6 +39,28 @@
     <build>
         <finalName>SSOAdminTools-${project.version}</finalName>
         <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-clean-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>clear-tool-libraries</id>
+                        <phase>prepare-package</phase>
+                        <goals>
+                            <goal>clean</goal>
+                        </goals>
+                        <configuration>
+                            <excludeDefaultDirectories>true</excludeDefaultDirectories>
+                            <filesets>
+                                <fileset>
+                                    <!-- The assembly includes every file copied to this directory. -->
+                                    <directory>${project.build.directory}/lib</directory>
+                                </fileset>
+                            </filesets>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
             <!-- Get the relevant license from Artifactory -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
@@ -187,11 +209,6 @@
         <dependency>
             <groupId>org.openidentityplatform.openam</groupId>
             <artifactId>openam-dtd-schema</artifactId>
-        </dependency>
-
-        <dependency>
-            <groupId>org.openidentityplatform.openam</groupId>
-            <artifactId>openam-jaxrpc-schema</artifactId>
         </dependency>
 
         <dependency>

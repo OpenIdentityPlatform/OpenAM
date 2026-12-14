@@ -86,14 +86,6 @@
                             <artifactItems>
                                 <artifactItem>
                                     <groupId>org.openidentityplatform.openam</groupId>
-                                    <artifactId>openam-jaxrpc-schema</artifactId>
-                                    <type>jar</type>
-                                    <overWrite>false</overWrite>
-                                    <outputDirectory>${project.build.directory}/unpacked</outputDirectory>
-                                    <includes>jaxrpc/IdentityManagementServices.wsdl</includes>
-                                </artifactItem>
-                                <artifactItem>
-                                    <groupId>org.openidentityplatform.openam</groupId>
                                     <artifactId>openam-ui-ria</artifactId>
                                     <classifier>www</classifier>
                                     <type>zip</type>
@@ -203,6 +195,8 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-war-plugin</artifactId>
                 <configuration>
+                    <!-- Also discard stale web resources from the exploded WAR. -->
+                    <outdatedCheckPath>/</outdatedCheckPath>
                     <packagingExcludes>
                         WEB-INF/lib/jersey-core-1.1.5.2.jar,
                         WEB-INF/lib/jaxb-api-1.0.6.jar,
@@ -367,15 +361,6 @@
                             </includes>
                             <targetPath>WEB-INF/wsdl</targetPath>
                             <filtering>false</filtering>
-                        </webResource>
-                        <webResource>
-                            <directory>${project.build.directory}/unpacked/jaxrpc
-                            </directory>
-                            <includes>
-                                <include>IdentityManagementServices.wsdl</include>
-                            </includes>
-                            <targetPath>WEB-INF/wsdl</targetPath>
-                            <filtering>true</filtering>
                         </webResource>
                         <webResource>
                             <directory>${project.basedir}/../openam-federation/OpenFM/src/main/resources/xml/wss
@@ -664,11 +649,6 @@
         <dependency>
             <groupId>org.openidentityplatform.openam</groupId>
             <artifactId>openam-dtd-schema</artifactId>
-        </dependency>
-
-        <dependency>
-            <groupId>org.openidentityplatform.openam</groupId>
-            <artifactId>openam-jaxrpc-schema</artifactId>
         </dependency>
 
         <dependency>
