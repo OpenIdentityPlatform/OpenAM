@@ -15,11 +15,20 @@
 
 set -euo pipefail
 
-command=${1:-}
-if [[ ${OPENAM_AUTO_UPGRADE:-true} != true || ${command##*/} != catalina.sh ]] ||
-   [[ ${2:-} != run && "${2:-} ${3:-}" != 'jpda run' ]]; then
+if [[ ${OPENAM_AUTO_UPGRADE:-true} != true ]]; then
     exec "$@"
 fi
+
+command=${1:-}
+case ${command##*/} in
+    openam-https.sh) ;;
+    catalina.sh)
+        if [[ ${2:-} != run && "${2:-} ${3:-}" != 'jpda run' ]]; then
+            exec "$@"
+        fi
+        ;;
+    *) exec "$@" ;;
+esac
 
 fail() {
     echo "$*" >&2
@@ -82,7 +91,7 @@ trap cleanup EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
 
-# The normal HTTP connector stays closed until the migration is complete.
+# The application connectors stay closed until the migration is complete.
 server_url=http://127.0.0.1:18080
 base_url="$server_url/$OPENAM_PATH"
 "$CATALINA_HOME/bin/catalina.sh" run -config "$CATALINA_HOME/conf/server-upgrade.xml" &
