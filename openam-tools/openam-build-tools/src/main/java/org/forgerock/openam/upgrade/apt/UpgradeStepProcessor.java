@@ -12,6 +12,7 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  * Copyright 2013-2015 ForgeRock AS.
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 
 package org.forgerock.openam.upgrade.apt;
@@ -36,7 +37,6 @@ import javax.lang.model.element.Element;
 import javax.lang.model.element.TypeElement;
 import javax.tools.Diagnostic;
 import org.forgerock.openam.upgrade.UpgradeStepInfo;
-import org.forgerock.openam.utils.IOUtils;
 
 /**
  * This compilation-time annotation processor tries to find all classes marked
@@ -125,15 +125,11 @@ public class UpgradeStepProcessor extends AbstractProcessor {
     private void writeFile(String path, String content) {
         File file = new File(path);
         file.getParentFile().mkdirs();
-        PrintWriter pw = null;
-        try {
-            pw = new PrintWriter(path);
+        try (PrintWriter pw = new PrintWriter(path)) {
             pw.println(content);
         } catch (IOException ioe) {
             processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, "An IO error occured, while writing file: "
                     + ioe.getMessage());
-        } finally {
-            IOUtils.closeIfNotNull(pw);
         }
     }
 
