@@ -1500,7 +1500,8 @@ public class AMIdentity {
     public static String COS_PRIORITY = "cospriority";
     
     private RepoAuditor newAuditor(SSOToken token, String realm, String dn, Map initialState) {
-        if (!AMSetupServlet.isCurrentConfigurationValid() || auditorFactory==null) {
+        // Check the factory first because the standalone Client SDK lacks AMSetupServlet.
+        if (auditorFactory == null || !AMSetupServlet.isCurrentConfigurationValid()) {
             return null;
         }
         if (initialState == null) {
