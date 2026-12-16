@@ -101,6 +101,40 @@ public class IdentityAuditTest extends PowerMockTestCase {
         verify(auditor).auditCreate(ATTRIBUTES);
     }
 
+    @Test
+    public void removeAttributesSkipsSetupWithoutAuditorFactory() throws Exception {
+        when(InjectorHolder.getInstance(RepoAuditorFactory.class)).thenReturn(null);
+        when(AMSetupServlet.isCurrentConfigurationValid()).thenThrow(new NoClassDefFoundError());
+
+        removeUserAttribute();
+
+        verifyStatic(AMSetupServlet.class, never());
+        AMSetupServlet.isCurrentConfigurationValid();
+    }
+
+    @Test
+    public void removeAttributesSkipsAuditDuringSetup() throws Exception {
+        when(InjectorHolder.getInstance(RepoAuditorFactory.class)).thenReturn(factory);
+        when(AMSetupServlet.isCurrentConfigurationValid()).thenReturn(false);
+
+        removeUserAttribute();
+
+        verifyStatic(AMSetupServlet.class);
+        AMSetupServlet.isCurrentConfigurationValid();
+        verifyZeroInteractions(factory);
+    }
+
+    @Test
+    public void removeAttributesAuditsConfiguredServer() throws Exception {
+        when(InjectorHolder.getInstance(RepoAuditorFactory.class)).thenReturn(factory);
+        when(AMSetupServlet.isCurrentConfigurationValid()).thenReturn(true);
+
+        removeUserAttribute();
+
+        verify(factory).create(token, REALM_DN, USER_ID, Map.of());
+        verify(auditor).auditRemoveAttributes(new String[] {"givenname"});
+    }
+
     private void createUser() throws Exception {
         AMIdentity created = new AMIdentity(token, USER_ID);
         when(services.create(token, IdType.USER, USER, ATTRIBUTES, REALM_DN)).thenReturn(created);
@@ -108,5 +142,11 @@ public class IdentityAuditTest extends PowerMockTestCase {
 
         assertSame(repository.createIdentity(IdType.USER, USER, ATTRIBUTES), created);
         verify(services).create(token, IdType.USER, USER, ATTRIBUTES, REALM_DN);
+    }
+
+    private void removeUserAttribute() throws Exception {
+        AMIdentity identity = new AMIdentity(token, USER_ID);
+        identity.removeAttributes(Set.of("givenname"));
+        verifyZeroInteractions(services);
     }
 }
