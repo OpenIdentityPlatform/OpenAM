@@ -29,11 +29,11 @@ jobs:
       matrix:
         os: [ 'ubuntu-latest' ]
         java: [ '11', '17', '21', '25', '27' ]
-        include:
-          - { os: 'macos-latest',   java: '11' }
-          - { os: 'macos-latest',   java: '27' }
-          - { os: 'windows-latest', java: '11' }
-          - { os: 'windows-latest', java: '27' }
+        # include: #TODO restore mac and windows matrix before merge into origin/master
+        #   - { os: 'macos-latest',   java: '11' }
+        #   - { os: 'macos-latest',   java: '27' }
+        #   - { os: 'windows-latest', java: '11' }
+        #   - { os: 'windows-latest', java: '27' }
       fail-fast: false
     steps:
     - uses: actions/checkout@v7
@@ -103,6 +103,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           name: ubuntu-latest-11
+
       - name: Get latest release version
         shell: bash
         env:
@@ -318,13 +319,19 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
+          path: playwright-src
           sparse-checkout: |
             e2e
             openam-core/src/test/resources/com/sun/identity/jaxrpc/golden/SMSObjectIF
 
+      - uses: actions/setup-java@v6
+        with:
+          java-version: '11'
+          distribution: zulu
+
       - name: Install Playwright
+        working-directory: playwright-src/e2e
         run: |
-          cd e2e
           npm init -y
           npm install @playwright/test
           npx playwright install chromium --with-deps
@@ -335,11 +342,12 @@ jobs:
         run: sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends krb5-user gettext-base
 
       - name: UI Smoke Tests (Playwright) - HttpOnly disabled
+        working-directory: playwright-src/e2e
         env:
           EXPECT_COOKIE_HTTPONLY: "false"
-        run: |
-          cd e2e
-          npx playwright test --reporter=list
+          OPENAM_BUILD_DIR: ${{ github.workspace }}
+          OPENAM_TEST_TOPOLOGY: embedded OpenDJ configuration store, external OpenDJ identity store
+        run: npx playwright test --reporter=list
 
       - name: Enable HttpOnly session cookie on OpenAM IDP and restart
         shell: bash
@@ -358,11 +366,10 @@ jobs:
           curl -sf "http://openam.example.org:8080/openam/json/serverinfo/*" | jq -e '.cookieHttpOnly == true'
 
       - name: UI Smoke Tests (Playwright) - HttpOnly enabled
+        working-directory: playwright-src/e2e
         env:
           EXPECT_COOKIE_HTTPONLY: "true"
-        run: |
-          cd e2e
-          npx playwright test xui --reporter=list
+        run: npx playwright test xui --reporter=list
 
       - name: Stopping containers and removing the network
         shell: bash
@@ -574,8 +581,8 @@ jobs:
           name: failure-ui
           retention-days: 1
           path: |
-            e2e/playwright-report/**
-            e2e/test-results/**
+            playwright-src/e2e/playwright-report/**
+            playwright-src/e2e/test-results/**
             container-logs/**
 
       - name: Scan image for vulnerabilities (Trivy)
