@@ -475,33 +475,40 @@ public class AMIdentity {
      * 
      */
     public void changePassword(String oldPassword, String newPassword)
-        throws IdRepoException, SSOException {
+            throws IdRepoException, SSOException {
 
         IdServices idServices = IdServicesFactory.getDataStoreServices();
         idServices.changePassword(token, type, name, oldPassword,
-            newPassword, orgName, getDN());
+                newPassword, orgName, getDN());
 
         if (SystemProperties.isServerMode()) {
-            try {
-                String callerId = token.getProperty(Constants.UNIVERSAL_IDENTIFIER);
-                if (IdType.USER.equals(type) && callerId != null
-                        && DN.valueOf(callerId).equals(DN.valueOf(univIdWithoutDN))) {
-                    String currentSessionId = token.getTokenID().toString();
-                    if (token.isTokenRestricted()) {
-                        currentSessionId = token.dereferenceRestrictedTokenID(
-                                AccessController.doPrivileged(AdminTokenAction.getInstance()), currentSessionId);
-                    }
-                    new PasswordChangeSessionRevoker(InjectorHolder.getInstance(SessionQueryManager.class),
-                            SessionCache.getInstance()).revoke(callerId, currentSessionId);
-                }
-            } catch (Exception e) {
-                debug.warning("Unable to revoke sessions after password change", e);
-            }
+            revokeOtherSessionsAfterPasswordChange();
         }
-        
+
         RepoAuditor auditor = newAuditor(token, orgName, univIdWithoutDN, null);
-        if(auditor != null) {
-        	auditor.auditSetPassword();
+        if (auditor != null) {
+            auditor.auditSetPassword();
+        }
+    }
+
+    private void revokeOtherSessionsAfterPasswordChange() {
+        try {
+            String callerId = token.getProperty(Constants.UNIVERSAL_IDENTIFIER);
+            if (!IdType.USER.equals(type) || callerId == null
+                    || !DN.valueOf(callerId).equals(DN.valueOf(univIdWithoutDN))) {
+                return;
+            }
+
+            String currentSessionId = token.getTokenID().toString();
+            if (token.isTokenRestricted()) {
+                currentSessionId = token.dereferenceRestrictedTokenID(
+                        AccessController.doPrivileged(AdminTokenAction.getInstance()), currentSessionId);
+            }
+
+            new PasswordChangeSessionRevoker(InjectorHolder.getInstance(SessionQueryManager.class),
+                    SessionCache.getInstance()).revoke(callerId, currentSessionId);
+        } catch (Exception e) {
+            debug.warning("Unable to revoke sessions after password change", e);
         }
     }
 
