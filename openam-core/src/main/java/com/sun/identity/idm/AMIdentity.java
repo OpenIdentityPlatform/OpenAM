@@ -49,6 +49,7 @@ import org.forgerock.opendj.ldap.RDN;
 import com.iplanet.am.sdk.AMCommonUtils;
 import com.iplanet.am.sdk.AMCrypt;
 import com.iplanet.am.sdk.AMHashMap;
+import com.iplanet.am.util.SystemProperties;
 import com.iplanet.sso.SSOException;
 import com.iplanet.sso.SSOToken;
 import com.sun.identity.common.CaseInsensitiveHashMap;
@@ -474,31 +475,40 @@ public class AMIdentity {
      * 
      */
     public void changePassword(String oldPassword, String newPassword)
-        throws IdRepoException, SSOException {
+            throws IdRepoException, SSOException {
 
         IdServices idServices = IdServicesFactory.getDataStoreServices();
         idServices.changePassword(token, type, name, oldPassword,
-            newPassword, orgName, getDN());
+                newPassword, orgName, getDN());
 
+        if (SystemProperties.isServerMode()) {
+            revokeOtherSessionsAfterPasswordChange();
+        }
+
+        RepoAuditor auditor = newAuditor(token, orgName, univIdWithoutDN, null);
+        if (auditor != null) {
+            auditor.auditSetPassword();
+        }
+    }
+
+    private void revokeOtherSessionsAfterPasswordChange() {
         try {
             String callerId = token.getProperty(Constants.UNIVERSAL_IDENTIFIER);
-            if (IdType.USER.equals(type) && callerId != null
-                    && DN.valueOf(callerId).equals(DN.valueOf(univIdWithoutDN))) {
-                String currentSessionId = token.getTokenID().toString();
-                if (token.isTokenRestricted()) {
-                    currentSessionId = token.dereferenceRestrictedTokenID(
-                            AccessController.doPrivileged(AdminTokenAction.getInstance()), currentSessionId);
-                }
-                new PasswordChangeSessionRevoker(InjectorHolder.getInstance(SessionQueryManager.class),
-                        SessionCache.getInstance()).revoke(callerId, currentSessionId);
+            if (!IdType.USER.equals(type) || callerId == null
+                    || !DN.valueOf(callerId).equals(DN.valueOf(univIdWithoutDN))) {
+                return;
             }
+
+            String currentSessionId = token.getTokenID().toString();
+            if (token.isTokenRestricted()) {
+                currentSessionId = token.dereferenceRestrictedTokenID(
+                        AccessController.doPrivileged(AdminTokenAction.getInstance()), currentSessionId);
+            }
+
+            new PasswordChangeSessionRevoker(InjectorHolder.getInstance(SessionQueryManager.class),
+                    SessionCache.getInstance()).revoke(callerId, currentSessionId);
         } catch (Exception e) {
             debug.warning("Unable to revoke sessions after password change", e);
-        }
-        
-        RepoAuditor auditor = newAuditor(token, orgName, univIdWithoutDN, null);
-        if(auditor != null) {
-        	auditor.auditSetPassword();
         }
     }
 

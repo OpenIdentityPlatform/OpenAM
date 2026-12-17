@@ -41,6 +41,7 @@ import com.sun.identity.setup.AMSetupServlet;
 import com.sun.identity.shared.Constants;
 import com.sun.identity.shared.debug.Debug;
 import org.forgerock.guice.core.InjectorHolder;
+import org.forgerock.openam.auditors.RepoAuditor;
 import org.forgerock.openam.session.SessionCache;
 import org.forgerock.openam.session.SessionCookies;
 import org.forgerock.openam.session.SessionCuller;
@@ -138,6 +139,23 @@ public class AMIdentityPasswordChangeTest extends PowerMockTestCase {
     }
 
     @Test
+    public void changesPasswordWithoutAccessingServerSessionServicesInClientMode() throws Exception {
+        when(SystemProperties.isServerMode()).thenReturn(false);
+        when(InjectorHolder.getInstance(SessionQueryManager.class))
+                .thenThrow(new NoClassDefFoundError(SessionQueryManager.class.getName()));
+
+        identity.changePassword("old", "new");
+
+        verify(idServices).changePassword(caller, IdType.USER, "amadmin", "old", "new", "dc=config", null);
+        PowerMockito.verifyStatic(InjectorHolder.class, never());
+        InjectorHolder.getInstance(SessionQueryManager.class);
+        verify(caller, never()).getTokenID();
+        verifyZeroInteractions(query);
+        assertTrue(storedSessions.containsKey(new SessionID("current")));
+        assertTrue(storedSessions.containsKey(new SessionID("other")));
+    }
+
+    @Test
     public void revokesUncachedSessionWithoutResettingIdleTime() throws Exception {
         assertFalse(cache.hasSession(new SessionID("other")));
         InternalSession other = storedSessions.get(new SessionID("other"));
@@ -182,13 +200,20 @@ public class AMIdentityPasswordChangeTest extends PowerMockTestCase {
 
     @Test
     public void doesNotRevokeSessionsWhenChangingAnotherUsersPassword() throws Exception {
-        AMIdentity otherIdentity = new AMIdentity(caller, "id=another,ou=user,dc=config");
+        String otherId = "id=another,ou=user,dc=config";
+        RepoAuditorFactory factory = mock(RepoAuditorFactory.class);
+        RepoAuditor auditor = mock(RepoAuditor.class);
+        when(InjectorHolder.getInstance(RepoAuditorFactory.class)).thenReturn(factory);
+        when(AMSetupServlet.isCurrentConfigurationValid()).thenReturn(true);
+        when(factory.create(caller, "dc=config", otherId, Map.of())).thenReturn(auditor);
+        AMIdentity otherIdentity = new AMIdentity(caller, otherId);
 
         otherIdentity.changePassword("old", "new");
 
         assertEquals(storedSessions.size(), 2);
         verify(idServices).changePassword(caller, IdType.USER, "another", "old", "new", "dc=config", null);
         verifyZeroInteractions(query);
+        verify(auditor).auditSetPassword();
     }
 
     @Test(expectedExceptions = SSOException.class)
