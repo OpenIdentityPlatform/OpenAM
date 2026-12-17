@@ -138,6 +138,23 @@ public class AMIdentityPasswordChangeTest extends PowerMockTestCase {
     }
 
     @Test
+    public void changesPasswordWithoutAccessingServerSessionServicesInClientMode() throws Exception {
+        when(SystemProperties.isServerMode()).thenReturn(false);
+        when(InjectorHolder.getInstance(SessionQueryManager.class))
+                .thenThrow(new NoClassDefFoundError(SessionQueryManager.class.getName()));
+
+        identity.changePassword("old", "new");
+
+        verify(idServices).changePassword(caller, IdType.USER, "amadmin", "old", "new", "dc=config", null);
+        PowerMockito.verifyStatic(InjectorHolder.class, never());
+        InjectorHolder.getInstance(SessionQueryManager.class);
+        verify(caller, never()).getTokenID();
+        verifyZeroInteractions(query);
+        assertTrue(storedSessions.containsKey(new SessionID("current")));
+        assertTrue(storedSessions.containsKey(new SessionID("other")));
+    }
+
+    @Test
     public void revokesUncachedSessionWithoutResettingIdleTime() throws Exception {
         assertFalse(cache.hasSession(new SessionID("other")));
         InternalSession other = storedSessions.get(new SessionID("other"));
