@@ -13,7 +13,7 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  * Copyright 2011-2016 ForgeRock AS.
- * Portions copyright 2017-2026 3A Systems LLC.
+ * Portions Copyright 2017-2026 3A Systems, LLC.
 -->
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/maven-v4_0_0.xsd">
     <modelVersion>4.0.0</modelVersion>
@@ -29,7 +29,7 @@
         <maven.cargo.containerId>tomcat10x</maven.cargo.containerId>
         <!-- Tomcat distribution downloaded (once, cached) by the integration tests to run each
              OpenAM instance in its own forked JVM. Overridden for JDK17+ in the jdk17.options profile. -->
-        <cargo.tomcat.zip.url>https://repo.maven.apache.org/maven2/org/apache/tomcat/tomcat/10.1.34/tomcat-10.1.34.zip</cargo.tomcat.zip.url>
+        <cargo.tomcat.zip.url>https://archive.apache.org/dist/tomcat/tomcat-10/v10.1.63/bin/apache-tomcat-10.1.63.zip</cargo.tomcat.zip.url>
     </properties>
 
     <!-- Component Definition -->
@@ -222,7 +222,7 @@
             </activation>
             <properties>
                 <maven.cargo.containerId>tomcat11x</maven.cargo.containerId>
-                <cargo.tomcat.zip.url>https://repo.maven.apache.org/maven2/org/apache/tomcat/tomcat/11.0.2/tomcat-11.0.2.zip</cargo.tomcat.zip.url>
+                <cargo.tomcat.zip.url>https://archive.apache.org/dist/tomcat/tomcat-11/v11.0.30/bin/apache-tomcat-11.0.30.zip</cargo.tomcat.zip.url>
             </properties>
         </profile>
     </profiles>

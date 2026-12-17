@@ -179,6 +179,30 @@ kubectl --namespace default rollout status statefulset/openam --timeout=5m
 
 Start the Pod port-forward again and confirm that the browser opens the existing installation and you can sign in.
 
+[[how-to-run-openam-in-kubernetes-upgrade]]
+=== Upgrade an Existing Deployment
+
+Follow the xref:../upgrade-guide/chap-upgrade-servers.adoc#upgrade-server[server upgrade procedure] to rehearse the upgrade and back up the existing configuration. Keep the existing persistent volume claims when replacing the image.
+
+For an automatic Docker upgrade, set `OPENAM_AUTO_UPGRADE_TIMEOUT` to cover the rehearsed CLI run with margin. The default is `1h`. The normal HTTP port stays closed until migration finishes, so the five-minute `startupProbe` in the installation example can stop a Pod during migration. An interrupted migration leaves a `.docker-upgrade-pending` marker on the persistent volume and blocks the next automatic startup.
+
+Before applying the target image, update `startupProbe` in the same StatefulSet manifest. Add the time allowed for temporary Tomcat startup, the CLI timeout, and the time allowed for shutdown and normal startup with margin. Divide the total in seconds by `periodSeconds` and round up to get `failureThreshold`.
+
+For example, allow 10 minutes for temporary startup, 60 minutes for the CLI, and 10 minutes for shutdown, normal startup, and margin. This gives an 80-minute budget with a five-second interval.
+
+[source,yaml]
+----
+startupProbe:
+  tcpSocket:
+    port: http
+  periodSeconds: 5
+  failureThreshold: 960
+----
+
+Allow at least that budget in `kubectl rollout status --timeout`. Verify that the upgrade completes, the Pod becomes Ready, and you can sign in.
+
+To upgrade manually, set `OPENAM_AUTO_UPGRADE=false` in the Pod template before replacing the image. For peers that share the same Pod template and configuration store, use this setting for the entire StatefulSet. Follow the primary-first procedure in the upgrade guide and run the migration on the selected primary only. Keep the peers stopped until the primary has completed the migration.
+
 [[how-to-run-openam-in-kubernetes-add-external-access-via-ingress]]
 === Add External Access via Ingress
 

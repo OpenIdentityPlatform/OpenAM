@@ -105,6 +105,58 @@ Map `openam.example.com` to `127.0.0.1` for this example and open `http://openam
 
 Keep `/usr/openam/config` on persistent storage to preserve local configuration, keys, and any embedded directory data when the container is replaced. The image runs as UID `1001`. If you use a bind mount, give that UID write access to the host directory. Use a distinct configuration volume for each OpenAM node and mount the same volume when replacing a node.
 
+[#install-openam-docker-https]
+==== Run an OpenAM Node with a Self-Signed Certificate
+
+This local example requires a build of `openidentityplatform/openam:latest` that includes `openam-https.sh`. Choose the FQDN that clients will use and include it in the certificate's DNS subject alternative name.
+
+[source,shell]
+----
+image=openidentityplatform/openam:latest
+fqdn=openam-01.example.test
+tls_dir=$(mktemp -d "${TMPDIR:-/tmp}/openam-tls.XXXXXX")
+
+openssl req -x509 -newkey rsa:3072 -nodes -days 30 \
+    -subj "/CN=$fqdn" -addext "subjectAltName=DNS:$fqdn" \
+    -addext "basicConstraints=critical,CA:FALSE" -addext "extendedKeyUsage=serverAuth" \
+    -keyout "$tls_dir/tls.key" -out "$tls_dir/tls.crt"
+----
+
+Install the files in a Docker volume with the private key readable by the `openam` user. Start Tomcat with HTTPS on port 8443 and use a separate volume for the OpenAM configuration.
+
+[source,shell]
+----
+docker run --rm --user 0 \
+    --mount "type=bind,source=$tls_dir,target=/tls-source,readonly" \
+    --mount type=volume,source=openam-01-tls,target=/run/openam-tls \
+    "$image" sh -ec '
+        install -o openam -g root -m 0400 /tls-source/tls.key /run/openam-tls/tls.key
+        install -m 0444 /tls-source/tls.crt /run/openam-tls/tls.crt
+    '
+
+docker run -d --name openam-01 --hostname "$fqdn" -p 127.0.0.1:8443:8443 \
+    --mount type=volume,source=openam-01-tls,target=/run/openam-tls,readonly \
+    --mount type=volume,source=openam-01-data,target=/usr/openam/config \
+    "$image" openam-https.sh
+----
+
+After Tomcat starts, use curl to verify the certificate and the FQDN.
+
+[source,shell]
+----
+curl --fail --show-error --silent --output /dev/null --write-out 'HTTP %{http_code}\n' \
+    --cacert "$tls_dir/tls.crt" --resolve "$fqdn:8443:127.0.0.1" \
+    "https://$fqdn:8443/openam/"
+----
+
+Map the FQDN to `127.0.0.1` on the host and trust the test certificate in your browser. Open `https://openam-01.example.test:8443/openam/` and xref:#configure-openam-defaults[configure the node].
+
+When a load balancer connects to Tomcat over HTTPS, check that the IP address Tomcat sees for the immediate peer matches `internalProxies` or `trustedProxies` on `RemoteIpValve` in `conf/server-https.xml`. The valve processes forwarding headers only when this check passes, even with a single load balancer. The client-facing proxy must remove incoming values for every forwarding header the valve uses and set the required headers from verified request information.
+
+Preserve the public `Host` header and pass the client IP and original scheme in `X-Forwarded-For` and `X-Forwarded-Proto`. The valve uses port 443 for forwarded HTTPS by default. If the balancer rewrites `Host`, set `hostHeader="X-Forwarded-Host"` on the valve and have the balancer forward the public hostname. If the external port differs from 443, set `portHeader="X-Forwarded-Port"` and have the balancer forward the public port.
+
+For multiple hops, include the trusted intermediary addresses in the valve configuration and have each downstream proxy append the IP address of its immediate peer to `X-Forwarded-For`. Tomcat walks the chain from right to left and uses the first address outside the configured proxy lists as the client IP. It omits internal proxies from `X-Forwarded-By` and records hops that match `trustedProxies`. See xref:chap-install-multiple.adoc#handle-request-headers[Handling HTTP Request Headers] for OpenAM's client IP configuration.
+
 [#verify-openam-installation]
 === Verifying the Installation
 

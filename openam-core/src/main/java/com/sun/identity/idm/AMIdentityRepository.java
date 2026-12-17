@@ -862,7 +862,8 @@ public class AMIdentityRepository {
     }
     
     private RepoAuditor newAuditor(SSOToken token, String realm, String dn) {
-        if (!AMSetupServlet.isCurrentConfigurationValid() || auditorFactory==null) {
+        // Check the factory first because the standalone Client SDK lacks AMSetupServlet.
+        if (auditorFactory == null || !AMSetupServlet.isCurrentConfigurationValid()) {
             return null;
         }
         return auditorFactory.create(token, realm, dn, new HashMap());

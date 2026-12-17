@@ -14,6 +14,7 @@ Open Access Management (OpenAM) is an access management solution that includes A
 
 Cross Domain Single Sign On (CDSSO), SAML 2.0, OAuth 2.0 & OpenID Connect ensure that OpenAM integrates easily with legacy, custom, and cloud applications without requiring any modifications. 
 It's a developer-friendly, open-source control solution that allows you to own and protect your user's digital identities.
+<a href="https://opencollective.com/OpenAM/tiers" target="_blank"><img src="https://opencollective.com/OpenAM/sponsors.svg?width=890"></a>
 
 ## Key Features
 ### Authentication Management
@@ -100,11 +101,4 @@ Thank you to all our backers! [Become a backer 🙏](https://opencollective.com/
 
 <a href="https://opencollective.com/OpenAM/tiers" target="_blank">
  <img src="https://opencollective.com/OpenAM/backers.svg?width=890">
-</a>
-
-## Sponsors
-Support this project by becoming a sponsor. Your logo will show up here with a link to your website. [Become a sponsor ❤️](https://opencollective.com/OpenAM/tiers)
-
-<a href="https://opencollective.com/OpenAM/tiers" target="_blank">
- <img src="https://opencollective.com/OpenAM/sponsors.svg?width=890">
 </a>
