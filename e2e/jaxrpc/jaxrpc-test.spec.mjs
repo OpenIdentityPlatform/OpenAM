@@ -168,7 +168,8 @@ test("AssertionManagerServlet rejects an untrusted caller", async ({ request }) 
 });
 
 test("IdentityServices publishes a document/literal WSDL", async ({ request, page }) => {
-  const response = await request.get(`${OPENAM_BASE}/identityservices/IdentityServices?wsdl`, {
+  const endpoint = `${OPENAM_BASE}/identityservices/IdentityServices`;
+  const response = await request.get(`${endpoint}?wsdl`, {
     maxRedirects: 0,
   });
 
@@ -191,10 +192,31 @@ test("IdentityServices publishes a document/literal WSDL", async ({ request, pag
       );
     }
 
+    function reference(element, attribute) {
+      const parts = (element.getAttribute(attribute) ?? "").split(":");
+      if (parts.length > 2 || parts.includes("")) throw new Error(`Invalid WSDL ${attribute} reference`);
+      const name = parts.pop();
+      return { namespace: element.lookupNamespaceURI(parts[0] ?? null), name };
+    }
+
+    const services = childrenNamed(root, wsdlNamespace, "service").map((service) => ({
+      name: service.getAttribute("name"),
+      ports: childrenNamed(service, wsdlNamespace, "port").map((port) => ({
+        name: port.getAttribute("name"),
+        binding: reference(port, "binding"),
+        addresses: childrenNamed(port, soapNamespace, "address").map((address) => address.getAttribute("location")),
+      })),
+    }));
+    const portTypes = childrenNamed(root, wsdlNamespace, "portType").map((type) => ({
+      name: type.getAttribute("name"),
+      operations: childrenNamed(type, wsdlNamespace, "operation").map((op) => op.getAttribute("name")).sort(),
+    }));
     const bindings = childrenNamed(root, wsdlNamespace, "binding").flatMap((binding) =>
       childrenNamed(binding, soapNamespace, "binding").map((soapBinding) => {
         const style = soapBinding.getAttribute("style") ?? "document";
         return {
+          name: binding.getAttribute("name"),
+          type: reference(binding, "type"),
           style,
           operations: childrenNamed(binding, wsdlNamespace, "operation").map((operation) => ({
             name: operation.getAttribute("name"),
@@ -207,20 +229,35 @@ test("IdentityServices publishes a document/literal WSDL", async ({ request, pag
     );
     return {
       name: root.getAttribute("name"),
+      namespace: root.getAttribute("targetNamespace"),
       isDefinitions: root.namespaceURI === wsdlNamespace && root.localName === "definitions",
+      services,
+      portTypes,
       bindings,
     };
   });
 
-  expect(wsdl).toMatchObject({ isDefinitions: true, name: "IdentityServices" });
-  expect(wsdl.bindings.length).toBeGreaterThan(0);
-  for (const binding of wsdl.bindings) {
-    expect(binding.style).toBe("document");
-    expect(binding.operations.length).toBeGreaterThan(0);
-    for (const { name, style, input, output } of binding.operations) {
-      expect(style, `${name} SOAP operation style`).toBe("document");
-      expect(input, `${name} input SOAP body`).toEqual([["literal"]]);
-      expect(output, `${name} output SOAP body`).toEqual([["literal"]]);
-    }
+  const namespace = "http://opensso.idsvcs.identity.sun.com/";
+  const operations = ["attributes", "getCookieNameForToken", "getCookieNamesToForward", "log", "read"];
+  expect(wsdl).toMatchObject({ isDefinitions: true, name: "IdentityServices", namespace });
+  expect(wsdl.services).toEqual([{
+    name: "IdentityServicesImplService",
+    ports: [{
+      name: "IdentityServicesImplPort",
+      binding: { namespace, name: "IdentityServicesImplPortBinding" },
+      addresses: [endpoint],
+    }],
+  }]);
+  expect(wsdl.portTypes).toEqual([{ name: "IdentityServicesImpl", operations }]);
+  expect(wsdl.bindings).toHaveLength(1);
+  const [binding] = wsdl.bindings;
+  expect(binding.name).toBe("IdentityServicesImplPortBinding");
+  expect(binding.type).toEqual({ namespace, name: "IdentityServicesImpl" });
+  expect(binding.style).toBe("document");
+  expect(binding.operations.map(({ name }) => name).sort()).toEqual(operations);
+  for (const { name, style, input, output } of binding.operations) {
+    expect(style, `${name} SOAP operation style`).toBe("document");
+    expect(input, `${name} input SOAP body`).toEqual([["literal"]]);
+    expect(output, `${name} output SOAP body`).toEqual([["literal"]]);
   }
 });

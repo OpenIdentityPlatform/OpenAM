@@ -1,0 +1,15 @@
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"
+               xmlns:id="http://opensso.idsvcs.identity.sun.com/"
+               xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <soap:Body>
+    <soap:Fault xsi:type="soap:Fault">
+      <faultcode>soap:Server</faultcode>
+      <faultstring>com.sun.identity.idsvcs.ObjectNotFound</faultstring>
+      <detail>
+        <id:ObjectNotFound xsi:type="id:ObjectNotFound">
+          <message>Identity {{username}} of type user not found.</message>
+        </id:ObjectNotFound>
+      </detail>
+    </soap:Fault>
+  </soap:Body>
+</soap:Envelope>

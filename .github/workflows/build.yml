@@ -214,6 +214,12 @@ jobs:
         
           docker exec -w '/usr/openam/ssoadmintools/openam/bin' openam-idp bash -c 'echo ampassword > pwd.txt && chmod 400 pwd.txt'
 
+          # Activate the file handler before Playwright sends the IdentityServices log request.
+          echo "Enable file logging on the OpenAM IDP"
+          docker exec -w /usr/openam/ssoadmintools/openam/bin openam-idp \
+            ./ssoadm set-attr-defs -s iPlanetAMLoggingService -t Global -u amadmin -f pwd.txt \
+            -a logstatus=ACTIVE iplanet-am-logging-type=File >/dev/null 2>&1
+
           echo "Test IDP authentication"
 
           ADMIN_TOKEN=$(docker exec openam-idp bash -c \
@@ -355,6 +361,7 @@ jobs:
         env:
           EXPECT_COOKIE_HTTPONLY: "false"
           OPENAM_BUILD_DIR: ${{ github.workspace }}
+          OPENAM_IDP_CONTAINER: openam-idp
           OPENAM_TEST_TOPOLOGY: embedded OpenDJ configuration store, external OpenDJ identity store
         run: npx playwright test --reporter=list
 

@@ -1,0 +1,12 @@
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"
+               xmlns:id="http://opensso.idsvcs.identity.sun.com/">
+  <soap:Body>
+    <id:read>
+      <name>{{username}}</name>
+      <attributes><name>realm</name><values>/</values></attributes>
+      <attributes><name>objecttype</name><values>User</values></attributes>
+      <attributes><name>givenname</name><values/></attributes>
+      <admin><id>{{admin}}</id></admin>
+    </id:read>
+  </soap:Body>
+</soap:Envelope>

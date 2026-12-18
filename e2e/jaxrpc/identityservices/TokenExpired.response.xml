@@ -1,0 +1,15 @@
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"
+               xmlns:id="http://opensso.idsvcs.identity.sun.com/"
+               xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <soap:Body>
+    <soap:Fault xsi:type="soap:Fault">
+      <faultcode>soap:Server</faultcode>
+      <faultstring>com.sun.identity.idsvcs.TokenExpired</faultstring>
+      <detail>
+        <id:TokenExpired xsi:type="id:TokenExpired">
+          <message>Cannot retrieve Token.</message>
+        </id:TokenExpired>
+      </detail>
+    </soap:Fault>
+  </soap:Body>
+</soap:Envelope>
