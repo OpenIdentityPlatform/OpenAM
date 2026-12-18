@@ -1,15 +1,21 @@
 # Client SDK end-to-end tests
 
-The suite runs the Client SDK from the OpenAM distribution in a fresh JDK 11 process for each case. The first case reads the saved configuration of a disposable realm through the SOAP address returned by the Naming Service. The second rejects that exact read after validating the session. Both verify on the server that the session is invalid after logout.
+The suite runs the Client SDK from the OpenAM distribution in a fresh JDK 11 process for each case.
+
+1. Read the saved configuration of a disposable realm through the SOAP address returned by the Naming Service.
+2. Reject that exact read after validating the session and verify that the client detects the failure.
+3. Create a user, find it by name and universal ID, update and reread an attribute, then change the password in the user's own session. Verify that the new password works and the old one fails. Delete the user and confirm absence by both a direct check and a successful empty search.
+
+The tests check the SOAP calls through a loopback proxy and verify logout on the server. The user lifecycle case matches each operation on `POST /jaxrpc/DirectoryManagerIF` to the expected session, user and realm.
 
 ## Select the build artifacts
 
-Use the WAR and distribution ZIP from the same Ubuntu/JDK 11 build. The JAX-RPC RI baseline is OpenAM revision `895547258debc5e09851d7f7d555e7bf7c6256f3` from [Build 48723725100](https://github.com/OpenIdentityPlatform/OpenAM/actions/runs/48723725100/artifacts/16491904003). Extract the artifact with its directory structure intact. Run these commands from the OpenAM checkout root.
+Use the WAR and distribution ZIP from the same Ubuntu/JDK 11 build. For a JAX-RPC RI build that includes the standalone SDK fixes for [user creation](https://github.com/OpenIdentityPlatform/OpenAM/issues/1302) and [password changes](https://github.com/OpenIdentityPlatform/OpenAM/issues/1307), use [the JDK 11 artifact from Build 50085410714](https://github.com/OpenIdentityPlatform/OpenAM/actions/runs/50085410714/artifacts/17135721093). Extract the artifact with its directory structure intact. Run these commands from the OpenAM checkout root.
 
 ```sh
 export OPENAM_BUILD_DIR=/absolute/path/to/ubuntu-latest-11
 export CLIENTSDK_ARTIFACTS=$(mktemp -d)
-export OPENAM_WAR_REVISION=895547258debc5e09851d7f7d555e7bf7c6256f3
+export OPENAM_WAR_REVISION=811650b9ac659f193a99f264816410ea22e66354
 export OPENAM_TEST_REVISION=$(git rev-parse HEAD)
 ```
 
@@ -18,6 +24,8 @@ Local runs require both revisions as full 40-character lowercase commit SHAs. Fo
 ## Start a single OpenAM container
 
 Use a disposable local OpenAM instance over HTTP. The JVM uses a loopback HTTP proxy and retains the OpenAM server address advertised by Naming. Resolve `openam.example.org` to `127.0.0.1` on your host and keep port 8080 free. The bind mounts install the selected WAR and configurator into the OpenAM Docker image. Set the test administrator credentials to the ones you use during configuration. The SDK also uses these credentials for its application login when it initializes the configuration client.
+
+The administrator must be able to create and remove child realms under `/`, write realm configuration and manage users. Each new realm needs a writable user store, username/password authentication and permission for users to change their own password. The embedded OpenDJ setup below provides these defaults. The suite creates a separate realm per case and generates a unique username and passwords for the lifecycle case.
 
 ```sh
 export OPENAM_BASE_URL=http://openam.example.org:8080/openam
@@ -70,11 +78,11 @@ DS_DIRMGRPASSWD=password
 CONFIG
 ```
 
-## Run the two cases
+## Run all three cases
 
 Run from `e2e/` with Bash, Maven, Python 3, jq and JDK 11 available. Set `JAVA_HOME` to JDK 11 or put its `java` on `PATH`. Install `@playwright/test` if the checkout has no npm dependencies.
 
-Before either case starts, Playwright runs `prepare-artifacts.sh` in both local runs and CI. The script checks the standalone WAR against the distribution ZIP and extracts `openam/ClientSDK-<version>.jar`. The WAR, ZIP and JAR filenames and the SDK manifest must agree on the version. To distinguish builds of the same version, the script compares `Revision` and `Build-Time` in the SDK manifest with those in `WEB-INF/lib/openam-core-<version>.jar` inside the WAR. The script also obtains the Jakarta Servlet API JAR with Maven. Playwright shares the prepared paths and checksums across the two cases in the same worker and removes the temporary artifacts when the worker finishes.
+Before the first case starts, Playwright runs `prepare-artifacts.sh` in both local runs and CI. The script checks the standalone WAR against the distribution ZIP and extracts `openam/ClientSDK-<version>.jar`. The WAR, ZIP and JAR filenames and the SDK manifest must agree on the version. To distinguish builds of the same version, the script compares `Revision` and `Build-Time` in the SDK manifest with those in `WEB-INF/lib/openam-core-<version>.jar` inside the WAR. The script also obtains the Jakarta Servlet API JAR with Maven. Playwright shares the prepared paths and checksums across cases in the same worker and removes the temporary artifacts when the worker finishes.
 
 ```sh
 cd e2e
@@ -82,4 +90,6 @@ npm install --no-save @playwright/test
 npx playwright test clientsdk --reporter=list
 ```
 
-The report shows the SDK version and SHA-256, the WAR revision and SHA-256 from the build artifact, the test revision, topology, HTTP metadata, and the outcome of each check. When finished, use `docker rm -f openam-clientsdk-baseline` to remove the disposable instance.
+The report shows the SDK version and SHA-256, the WAR revision and SHA-256 from the build artifact, the test revision, topology, HTTP metadata, and the outcome of each check.
+
+If the JVM stops early, Playwright closes the registered sessions and checks the user in the test realm. It deletes a remaining user only if the realm, username and unique `cn` marker match. If cleanup cannot be verified, the test fails and identifies the retained realm for inspection. When finished, use `docker rm -f openam-clientsdk-baseline` to remove the disposable instance.

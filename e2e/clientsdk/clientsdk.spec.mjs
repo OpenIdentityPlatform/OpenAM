@@ -26,7 +26,7 @@ import { expect, test } from "@playwright/test";
 import { ADMIN_PASS, ADMIN_USER, OPENAM_BASE, getAdminToken } from "../common/openam-commons.mjs";
 import { startSdkProxy } from "./sdk-proxy.mjs";
 
-const source = fileURLToPath(new URL("./ReadConfig.java", import.meta.url));
+const source = fileURLToPath(new URL("./SdkClient.java", import.meta.url));
 const prepareArtifacts = fileURLToPath(new URL("./prepare-artifacts.sh", import.meta.url));
 const execFileAsync = promisify(execFile);
 const realms = "/json/global-config/realms";
@@ -92,14 +92,18 @@ async function body(response, operation) {
   }
 }
 
-function sessionRequest(token, action) {
-  return request("/json/realms/root/sessions?_action=" + action, "POST", {
+function realmPath(realm) {
+  return "/json/realms/root" + (realm ? "/realms/" + realm : "");
+}
+
+function sessionRequest(token, action, realm) {
+  return request(realmPath(realm) + "/sessions?_action=" + action, "POST", {
     iPlanetDirectoryPro: token, "Accept-API-Version": "protocol=1.0,resource=1.2",
   });
 }
 
-async function sessionIdentity(token) {
-  const response = await request("/json/realms/root/users?_action=idFromSession", "POST", {
+async function sessionIdentity(token, realm) {
+  const response = await request(realmPath(realm) + "/users?_action=idFromSession", "POST", {
     iPlanetDirectoryPro: token, "Accept-API-Version": "protocol=1.0,resource=2.0",
   });
   if (response.status === 401) return null;
@@ -110,10 +114,29 @@ async function sessionIdentity(token) {
   return identity.id;
 }
 
-async function ensureLoggedOut(token) {
-  if (await sessionIdentity(token) === null) return;
-  await body(await sessionRequest(token, "logout"), "Fallback session logout");
-  if (await sessionIdentity(token) !== null) throw new Error("Fallback session logout left a valid session");
+async function ensureLoggedOut(token, realm) {
+  if (await sessionIdentity(token, realm) === null) return;
+  await body(await sessionRequest(token, "logout", realm), "Fallback session logout");
+  if (await sessionIdentity(token, realm) !== null) throw new Error("Fallback session logout left a valid session");
+}
+
+// An interrupted JVM can leave a user even if createIdentity never returned.
+// Realm deletion alone does not clean up a shared identity store.
+async function cleanupUser(adminToken, realm, identity) {
+  const path = realmPath(realm) + "/users/" + identity.name;
+  const headers = { iPlanetDirectoryPro: adminToken, "Accept-API-Version": "resource=3.0,protocol=2.1" };
+  const response = await request(path, "GET", headers);
+  if (response.status === 404) return false;
+  const user = await body(response, "Fixture user lookup");
+  if (user.realm !== "/" + realm || user.username !== identity.name || !Array.isArray(user.cn)
+      || user.cn.length !== 1 || user.cn[0] !== identity.marker) {
+    throw new Error("Fixture ownership could not be verified");
+  }
+  const deleted = await request(path, "DELETE", headers);
+  if (!deleted.ok || (await request(path, "GET", headers)).status !== 404) {
+    throw new Error("Fixture user cleanup failed");
+  }
+  return true;
 }
 
 function clientProperties(directory) {
@@ -125,6 +148,7 @@ function clientProperties(directory) {
     "com.iplanet.am.sdk.package=com.iplanet.am.sdk.remote",
     "com.sun.identity.sm.sms_object_class_name=com.sun.identity.sm.jaxrpc.SMSJAXRPCObject",
     "com.iplanet.am.sdk.caching.enabled=false",
+    "com.sun.identity.idm.cache.enabled=false",
     "com.sun.identity.sm.cache.enabled=false",
     "com.sun.identity.sm.ldap.enableProxy=false",
     "com.sun.identity.idm.remote.notification.enabled=false",
@@ -140,14 +164,46 @@ function clientProperties(directory) {
   ].join("\n");
 }
 
-async function runClient(classpath, realm, value, proxy, report) {
+const directoryOperations = {
+  create: ["create_idrepo"], search: ["search2_idrepo"], store: ["setAttributes2_idrepo"],
+  refetch: ["search2_idrepo"], reread: ["getAttributes1_idrepo", "getAttributes2_idrepo"],
+  "change-password": ["changePassword_idrepo"], delete: ["delete_idrepo"],
+  exists: ["isExists_idrepo"], empty: ["search2_idrepo"],
+};
+const phases = new Set([...Object.keys(directoryOperations), "initial", "replacement", "replacement-valid",
+  "previous", "ownership", "done"]);
+
+async function enterPhase(phase, proxy, realm, identity, report) {
+  proxy.setPhase(phase);
+  report.lastPhase = phase;
+  const initial = proxy.userSessions.get("initial");
+  const replacement = proxy.userSessions.get("replacement");
+  if (phase === "change-password") {
+    report.initialLogin = Boolean(initial && await sessionIdentity(initial, realm) === identity.name);
+    return report.initialLogin;
+  }
+  if (phase === "replacement-valid") {
+    report.replacementLogin = Boolean(replacement && replacement !== initial
+      && await sessionIdentity(replacement, realm) === identity.name);
+    return report.replacementLogin;
+  }
+  if (phase === "ownership") {
+    report.userSessionsClosed = Boolean(initial && replacement && await sessionIdentity(initial, realm) === null
+      && await sessionIdentity(replacement, realm) === null);
+    return report.previousRejected && !proxy.userSessions.has("previous") && report.userSessionsClosed;
+  }
+  return true;
+}
+
+async function runClient(classpath, realm, value, proxy, report, identity) {
   const directory = await mkdtemp(join(tmpdir(), "openam-clientsdk-"));
   try {
     await writeFile(join(directory, "AMConfig.properties"), clientProperties(directory), { mode: 0o600 });
     const java = process.env.JAVA_HOME ? join(process.env.JAVA_HOME, "bin", "java") : "java";
     const child = spawn(java, ["-Dhttp.proxyHost=127.0.0.1", "-Dhttp.proxyPort=" + proxy.port,
       "-Dhttp.nonProxyHosts=127.0.0.1", "--source", "11", "-cp", [directory, ...classpath].join(delimiter),
-      source, ADMIN_USER, "/" + realm, value, proxy.registrationUrl, rootSuffix], {
+      source, ADMIN_USER, "/" + realm, identity?.name ?? value, proxy.registrationUrl, rootSuffix,
+      ...(identity ? [identity.marker] : [])], {
       env: { PATH: process.env.PATH, LANG: process.env.LANG },
       cwd: directory,
       stdio: ["pipe", "pipe", "ignore"],
@@ -164,17 +220,30 @@ async function runClient(classpath, realm, value, proxy, report) {
         if (line === "CLIENTSDK restored") {
           report.restored = true;
           const session = proxy.getSession();
-          const identity = session ? await sessionIdentity(session) : null;
-          report.validBeforeRead = identity?.toLowerCase() === ADMIN_USER.toLowerCase();
-          if (report.validBeforeRead) proxy.allowRead();
-          child.stdin.end(report.validBeforeRead ? "read\n" : "stop\n");
+          const principal = session ? await sessionIdentity(session) : null;
+          const valid = principal?.toLowerCase() === ADMIN_USER.toLowerCase();
+          if (identity) report.validBeforeCreate = valid;
+          else report.validBeforeRead = valid;
+          if (valid) proxy.confirmAdminSession();
+          child.stdin.write(valid ? "continue\n" : "stop\n");
+        } else if (identity && line.startsWith("CLIENTSDK phase ")) {
+          const phase = line.slice("CLIENTSDK phase ".length);
+          const ready = phases.has(phase) && await enterPhase(phase, proxy, realm, identity, report);
+          child.stdin.write(ready ? "continue\n" : "stop\n");
+        } else if (identity && line === "CLIENTSDK previous-rejected") {
+          report.previousRejected = true;
+        } else if (line === "CLIENTSDK identity") {
+          report.identity = true;
         } else if (line === "CLIENTSDK read") {
           report.read = true;
         } else if (line === "CLIENTSDK logout") {
           report.logout = true;
         } else {
-          const stage = /^CLIENTSDK failure (jdk|login|issued|register|restore|verify|principal|validate|read|logout|bootstrap-logout)$/.exec(line)?.[1];
-          if (stage) report.failures.push(stage);
+          const stage = /^CLIENTSDK failure ([a-z-]+)$/.exec(line)?.[1];
+          if (phases.has(stage) || ["jdk", "login", "issued", "register", "restore", "verify", "principal",
+            "validate", "repository", "read", "logout", "bootstrap-logout", "user-logout"].includes(stage)) {
+            report.failures.push(stage);
+          }
         }
       }
       const { code, signal } = await closed;
@@ -191,7 +260,7 @@ async function runClient(classpath, realm, value, proxy, report) {
   }
 }
 
-async function runScenario(artifacts, rejectRead, info) {
+async function runScenario(artifacts, info, { rejectRead = false, lifecycle = false } = {}) {
   if (new URL(OPENAM_BASE).protocol !== "http:") {
     throw new Error("The Client SDK test proxy requires an HTTP OpenAM test instance");
   }
@@ -202,17 +271,22 @@ async function runScenario(artifacts, rejectRead, info) {
     testRevision,
     topology: process.env.OPENAM_TEST_TOPOLOGY ?? "embedded OpenDJ",
     location: process.env.GITHUB_ACTIONS === "true" ? "GitHub Actions" : "local",
-    restored: false, validBeforeRead: false, read: false, logout: false, invalidAfterLogout: false,
+    ...(lifecycle ? { validBeforeCreate: false, identity: false } : { validBeforeRead: false, read: false }),
+    restored: false, logout: false, invalidAfterLogout: false,
     jvmExited: false, temporaryFilesRemoved: false, realmRemoved: false, failures: [],
   };
   const realm = "clientsdk" + randomUUID().replaceAll("-", "");
+  const identity = lifecycle ? {
+    name: "sdk" + randomUUID().replaceAll("-", ""), marker: "owner-" + randomUUID(),
+    realmDn: "o=" + realm + ",ou=services," + rootSuffix,
+  } : undefined;
   const realmResource = realms + "/" + Buffer.from("/" + realm).toString("base64url");
-  const config = "/json/realms/root/realms/" + realm + "/realm-config/services/baseurl";
+  const config = realmPath(realm) + "/realm-config/services/baseurl";
   const value = "https://" + realm + ".example.invalid";
   const targetDn = "ou=default,ou=organizationconfig,ou=1.0,ou=amRealmBaseURL,ou=services,o=" +
     realm + ",ou=services," + rootSuffix;
   let adminToken;
-  let realmRequested = false;
+  let realmCreated = false;
   let proxy;
   const errors = [];
   try {
@@ -224,26 +298,40 @@ async function runScenario(artifacts, rejectRead, info) {
     }
     if (typeof adminToken !== "string" || !adminToken) throw new Error("Fixture administrator login did not return a session");
     const headers = { iPlanetDirectoryPro: adminToken };
-    realmRequested = true;
-    await body(await request(realms + "?_action=create", "POST", headers,
-      { name: realm, parentPath: "/", active: true, aliases: [] }), "Fixture realm creation");
-    await body(await request(config + "?_action=create", "POST", headers,
-      { source: "FIXED_VALUE", fixedValue: value }), "Fixture configuration write");
-    proxy = await startSdkProxy(OPENAM_BASE, targetDn, rejectRead);
-    await runClient([artifacts.currentJar, artifacts.servletApi], realm, value, proxy, report);
+    const creation = await request(realms + "?_action=create", "POST", headers,
+      { name: realm, parentPath: "/", active: true, aliases: [] });
+    // A successful creation needs cleanup even if the response body is unreadable.
+    realmCreated = creation.ok;
+    await body(creation, "Fixture realm creation");
+    if (!identity) {
+      await body(await request(config + "?_action=create", "POST", headers,
+        { source: "FIXED_VALUE", fixedValue: value }), "Fixture configuration write");
+    }
+    proxy = await startSdkProxy(OPENAM_BASE, targetDn, rejectRead, identity);
+    await runClient([artifacts.currentJar, artifacts.servletApi], realm, value, proxy, report, identity);
     if (proxy.getSession()) report.invalidAfterLogout = await sessionIdentity(proxy.getSession()) === null;
   } catch (failure) {
+    if (adminToken && !realmCreated) report.unconfirmedRealm = "/" + realm;
     errors.push(failure.message);
   } finally {
     const sdkSession = proxy?.getSession();
     const bootstrapSessions = proxy?.getBootstrapSessions() ?? [];
+    const userSessions = [...(proxy?.userSessions.values() ?? [])];
     if (proxy) {
       report.naming = proxy.naming;
-      report.reads = proxy.reads;
+      if (identity) report.directory = proxy.directory;
+      else report.reads = proxy.reads;
       await proxy.close();
       if (report.naming.length && !report.naming.some(call => call.status === 200 && call.advertisedSms)) {
         report.failures.unshift("naming");
         errors.push("Naming Service did not advertise the expected SMS endpoint");
+      }
+    }
+    for (const token of userSessions) {
+      try {
+        await ensureLoggedOut(token, realm);
+      } catch {
+        errors.push("User session cleanup failed");
       }
     }
     if (sdkSession && !report.invalidAfterLogout) {
@@ -261,7 +349,23 @@ async function runScenario(artifacts, rejectRead, info) {
       }
     }
     if (adminToken) {
-      if (realmRequested) {
+      let canRemoveRealm = realmCreated;
+      if (identity && realmCreated) {
+        try {
+          report.fallbackUserRemoved = await cleanupUser(adminToken, realm, identity);
+          // A 404 can precede a late commit if the proxy lost the response or a gateway timed out.
+          const unconfirmedCreate = report.directory?.some(call =>
+            call.operation === "create_idrepo" && [502, 504].includes(call.status));
+          report.userAbsent = report.fallbackUserRemoved || !unconfirmedCreate;
+        } catch {
+          report.userAbsent = false;
+        }
+        if (!report.userAbsent) {
+          canRemoveRealm = false;
+          errors.push("Fixture user cleanup could not be verified. Retained realm /" + realm);
+        }
+      }
+      if (canRemoveRealm) {
         try {
           const headers = { iPlanetDirectoryPro: adminToken };
           const deleted = await request(realmResource, "DELETE", headers);
@@ -269,7 +373,7 @@ async function runScenario(artifacts, rejectRead, info) {
           report.realmRemoved = (await request(realmResource, "GET", headers)).status === 404;
           if (!report.realmRemoved) throw new Error("Realm still visible after cleanup");
         } catch {
-          errors.push("Fixture realm cleanup could not be verified");
+          errors.push("Fixture realm cleanup could not be verified for /" + realm);
         }
       }
       try {
@@ -293,7 +397,7 @@ function expectSuccessfulRead(report) {
 for (const rejectRead of [false, true]) {
   const mode = rejectRead ? "reports targeted SOAP read failure" : "reads saved configuration over SOAP";
   test("Client SDK " + mode, async ({}, info) => {
-    const report = await runScenario(artifacts, rejectRead, info);
+    const report = await runScenario(artifacts, info, { rejectRead });
     expect(report, "SDK session and cleanup").toMatchObject({
       restored: true, validBeforeRead: true, logout: true, invalidAfterLogout: true,
       jvmExited: true, temporaryFilesRemoved: true, realmRemoved: true,
@@ -317,3 +421,22 @@ for (const rejectRead of [false, true]) {
     }
   });
 }
+
+test("Client SDK manages a user identity over SOAP", async ({}, info) => {
+  const report = await runScenario(artifacts, info, { lifecycle: true });
+  expect(report.failures, "SDK lifecycle stages").toEqual([]);
+  expect(report, "Identity lifecycle and cleanup").toMatchObject({
+    restored: true, validBeforeCreate: true, identity: true, logout: true, invalidAfterLogout: true,
+    initialLogin: true, replacementLogin: true, previousRejected: true, userSessionsClosed: true,
+    fallbackUserRemoved: false, userAbsent: true, realmRemoved: true, jvmExited: true, temporaryFilesRemoved: true,
+  });
+  for (const [phase, operations] of Object.entries(directoryOperations)) {
+    const calls = report.directory.filter(call => call.phase === phase && operations.includes(call.operation));
+    expect(calls.length, "Missing DirectoryManagerIF call during " + phase).toBeGreaterThan(0);
+    for (const call of calls) {
+      expect(call, "DirectoryManagerIF call during " + phase).toMatchObject({
+        method: "POST", status: 200, sameSession: true, sameUser: true, sameRealm: true,
+      });
+    }
+  }
+});

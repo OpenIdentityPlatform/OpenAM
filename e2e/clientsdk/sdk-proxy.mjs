@@ -60,6 +60,27 @@ function readArguments(body) {
   };
 }
 
+// String_1..3 identify the caller, type and target. The realm's position
+// depends on the signature in IdRemoteServicesImpl.
+const realmArgument = new Map([
+  ["create_idrepo", 5], ["search2_idrepo", 11], ["setAttributes2_idrepo", 6],
+  ["getAttributes1_idrepo", 5], ["getAttributes2_idrepo", 4], ["changePassword_idrepo", 6],
+  ["delete_idrepo", 4], ["isExists_idrepo", 4],
+]);
+
+function directoryCall(body, identity, phase, admin, initial) {
+  const xml = body.toString("utf8");
+  const operation = /<ans1:(\w+) xmlns:ans1="http:\/\/isp\.com\/wsdl">/.exec(xml)?.[1];
+  if (!realmArgument.has(operation)) return;
+  const argument = (i) => xmlText(new RegExp("<String_" + i + "\\b[^>]*>([^<]*)</String_" + i + ">").exec(xml)?.[1]);
+  const caller = operation === "changePassword_idrepo" ? initial : admin;
+  return {
+    phase, operation, sameSession: Boolean(caller && argument(1) === caller),
+    sameUser: argument(2) === "user" && argument(3) === identity.name,
+    sameRealm: argument(realmArgument.get(operation))?.toLowerCase() === identity.realmDn.toLowerCase(),
+  };
+}
+
 function requestOpenAm(url, method, headers, body) {
   return new Promise((resolve, reject) => {
     const outgoing = httpRequest(url, { method, headers, signal: AbortSignal.timeout(15_000) }, resolve);
@@ -82,29 +103,48 @@ function smsEndpoint(body, upstream, basePath) {
   }
 }
 
-export async function startSdkProxy(baseUrl, targetDn, rejectRead) {
+export async function startSdkProxy(baseUrl, targetDn, rejectRead, identity) {
   const upstream = new URL(baseUrl);
   const basePath = upstream.pathname.replace(/\/$/, "");
   const namingPath = basePath + "/namingservice";
   const smsPath = basePath + "/jaxrpc/SMSObjectIF";
   const naming = [];
   const reads = [];
+  const directory = [];
+  const userSessions = new Map();
+  let phase;
   const bootstrapSessions = new Set();
   const registrationPath = "/.clientsdk/" + randomUUID();
   let session;
-  let validBeforeRead = false;
+  let adminValidated = false;
   let advertisedEndpoint;
 
-  const server = createServer(async (request, response) => {
+  const pending = new Set();
+  const server = createServer((request, response) => {
+    const task = handleRequest(request, response);
+    pending.add(task);
+    task.finally(() => pending.delete(task));
+  });
+
+  async function handleRequest(request, response) {
     let observation;
     try {
-      if (request.method === "POST" && request.url === registrationPath) {
+      if (request.method === "POST" && request.url.startsWith(registrationPath)) {
+        const role = request.url.slice(registrationPath.length);
         const token = (await messageBody(request, 4096)).toString("utf8");
-        if (session || !/^[!-~]{1,4096}$/.test(token)) {
+        if (!/^[!-~]{1,4096}$/.test(token)) {
           response.writeHead(400).end();
           return;
         }
-        session = token;
+        if (!role && !session) {
+          session = token;
+        } else if (identity && ["/initial", "/replacement", "/previous"].includes(role)
+            && !userSessions.has(role.slice(1))) {
+          userSessions.set(role.slice(1), token);
+        } else {
+          response.writeHead(400).end();
+          return;
+        }
         response.writeHead(204).end();
         return;
       }
@@ -121,9 +161,16 @@ export async function startSdkProxy(baseUrl, targetDn, rejectRead) {
         naming.push(observation);
       }
       const body = await messageBody(request);
+      if (identity && phase && request.method === "POST" && url.pathname === basePath + "/jaxrpc/DirectoryManagerIF") {
+        const call = directoryCall(body, identity, phase, session, userSessions.get("initial"));
+        if (call) {
+          observation = { method: request.method, path: url.pathname, ...call };
+          directory.push(observation);
+        }
+      }
       if (request.method === "POST" && url.pathname === smsPath) {
         const { token, dn } = readArguments(body);
-        if (validBeforeRead && dn?.toLowerCase() === "o=am_jaxrpc_version" && token && token !== session) {
+        if (adminValidated && dn?.toLowerCase() === "o=am_jaxrpc_version" && token && token !== session) {
           // The SDK's application session is tracked for cleanup only.
           bootstrapSessions.add(token);
         }
@@ -134,7 +181,7 @@ export async function startSdkProxy(baseUrl, targetDn, rejectRead) {
             rejectedByProxy: false, advertisedEndpoint: advertisedEndpoint === url.href,
           };
           reads.push(observation);
-          if (rejectRead && validBeforeRead && observation.sameSession && observation.advertisedEndpoint) {
+          if (rejectRead && adminValidated && observation.sameSession && observation.advertisedEndpoint) {
             observation.rejectedByProxy = true;
             response.writeHead(503).end();
             return;
@@ -161,7 +208,7 @@ export async function startSdkProxy(baseUrl, targetDn, rejectRead) {
     } finally {
       if (observation) observation.status = response.statusCode;
     }
-  });
+  }
   server.listen(0, "127.0.0.1");
   try {
     await once(server, "listening");
@@ -170,7 +217,10 @@ export async function startSdkProxy(baseUrl, targetDn, rejectRead) {
   }
   const port = server.address().port;
   return {
-    port, naming, reads,
+    port, naming, reads, directory, userSessions,
+    setPhase(name) {
+      phase = name;
+    },
     registrationUrl: "http://127.0.0.1:" + port + registrationPath,
     getSession() {
       return session;
@@ -178,15 +228,18 @@ export async function startSdkProxy(baseUrl, targetDn, rejectRead) {
     getBootstrapSessions() {
       return [...bootstrapSessions];
     },
-    allowRead() {
-      validBeforeRead = true;
+    confirmAdminSession() {
+      adminValidated = true;
     },
     async close() {
-      session = undefined;
-      bootstrapSessions.clear();
       const closed = new Promise((resolve) => server.close(resolve));
       server.closeAllConnections();
       await closed;
+      // The JVM can disconnect while OpenAM is still processing create_idrepo.
+      await Promise.all(pending);
+      session = undefined;
+      userSessions.clear();
+      bootstrapSessions.clear();
     },
   };
 }
