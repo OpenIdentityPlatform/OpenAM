@@ -731,11 +731,14 @@ public class RealmOAuth2ProviderSettings implements OAuth2ProviderSettings {
         BigInteger x = key.getW().getAffineX();
         BigInteger y = key.getW().getAffineY();
         SupportedEllipticCurve curve = SupportedEllipticCurve.forKey(key);
+        // RFC 7518 sections 6.2.1.2 and 6.2.1.3 require the full field width for both coordinates.
+        int fieldSize = curve.getParameters().getCurve().getField().getFieldSize();
+        int coordinateSize = (fieldSize + Byte.SIZE - 1) / Byte.SIZE;
         String kid = Hash.hash(alias + ':' + curve.getStandardName() + ':' + x.toString() + ':' + y.toString());
         return json(object(field("kty", "EC"), field(OAuth2Constants.JWTTokenParams.KEY_ID, kid),
                 field("use", use.toString()), field("alg", curve.getJwsAlgorithm().name()),
-                field("x", Base64url.encode(x.toByteArray())),
-                field("y", Base64url.encode(y.toByteArray())),
+                field("x", Base64url.encode(integerToOctetString(x, coordinateSize))),
+                field("y", Base64url.encode(integerToOctetString(y, coordinateSize))),
                 field("crv", curve.getStandardName()))).asMap();
     }
 
