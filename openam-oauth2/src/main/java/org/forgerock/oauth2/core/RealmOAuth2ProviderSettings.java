@@ -603,11 +603,12 @@ public class RealmOAuth2ProviderSettings implements OAuth2ProviderSettings {
         synchronized (jwks) {
             if (jwks.isEmpty()) {
                 try {
-                    Key key = settings.getSigningKeyPair(realm, JwsAlgorithm.RS256).getPublic();
-                    if (key != null && "RSA".equals(key.getAlgorithm())) {
-                        jwks.add(createRSAJWK(getTokenSigningRSAKeyAlias(), (RSAPublicKey) key, KeyUse.SIG,
+                    KeyPair rsaPair = settings.getSigningKeyPair(realm, JwsAlgorithm.RS256);
+                    Key rsaKey = rsaPair == null ? null : rsaPair.getPublic();
+                    if (rsaKey instanceof RSAPublicKey) {
+                        jwks.add(createRSAJWK(getTokenSigningRSAKeyAlias(), (RSAPublicKey) rsaKey, KeyUse.SIG,
                                 JwsAlgorithm.RS256.name()));
-                    } else {
+                    } else if (rsaKey != null) {
                         logger.error("Incorrect Public Key type for RSA signing algorithm");
                     }
 
@@ -623,13 +624,12 @@ public class RealmOAuth2ProviderSettings implements OAuth2ProviderSettings {
                             continue;
                         }
                         String alias = aliasSplit[1];
-                        key = settings.getSigningKeyPair(realm, JwsAlgorithm.valueOf(aliasSplit[0].toUpperCase())).getPublic();
-                        if (key == null) {
-                            continue;
-                        }
-                        if ("EC".equals(key.getAlgorithm())) {
-                            jwks.add(createECJWK(alias, (ECPublicKey) key, KeyUse.SIG));
-                        } else {
+                        JwsAlgorithm algorithm = JwsAlgorithm.valueOf(aliasSplit[0].toUpperCase());
+                        KeyPair ecPair = settings.getSigningKeyPair(realm, algorithm);
+                        Key ecKey = ecPair == null ? null : ecPair.getPublic();
+                        if (ecKey instanceof ECPublicKey) {
+                            jwks.add(createECJWK(alias, (ECPublicKey) ecKey, KeyUse.SIG));
+                        } else if (ecKey != null) {
                             logger.error("Incorrect Public Key type for ECDSA signing algorithm. Alias: "
                                     + algorithmAlias);
                         }

@@ -12,7 +12,7 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  * Copyright 2014-2016 ForgeRock AS.
- * Portions copyright 2025 3A Systems LLC.
+ * Portions Copyright 2025-2026 3A Systems, LLC.
  */
 
 package org.forgerock.openam.utils;
@@ -136,7 +136,9 @@ public class OpenAMSettingsImpl implements OpenAMSettings {
                     logger.warning("Invalid signing key alias mapping: " + algorithmAlias);
                     continue;
                 }
-                return getServerKeyPair(realm, aliasSplit[1]);
+                if (algorithm.name().equalsIgnoreCase(aliasSplit[0])) {
+                    return getServerKeyPair(realm, aliasSplit[1]);
+                }
             }
         }
         return new KeyPair(null, null);

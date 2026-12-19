@@ -29,6 +29,9 @@ import java.util.Map;
 
 import com.sun.identity.shared.debug.Debug;
 import org.forgerock.json.jose.builders.JwtBuilderFactory;
+import org.forgerock.json.jose.common.JwtReconstruction;
+import org.forgerock.json.jose.jws.JwsAlgorithm;
+import org.forgerock.json.jose.jws.SignedJwt;
 import org.forgerock.oauth2.core.AccessToken;
 import org.forgerock.oauth2.core.AuthorizationCode;
 import org.forgerock.oauth2.core.OAuth2ProviderSettings;
@@ -36,6 +39,7 @@ import org.forgerock.oauth2.core.OAuth2ProviderSettingsFactory;
 import org.forgerock.oauth2.core.OAuth2Request;
 import org.forgerock.oauth2.core.OAuth2Uris;
 import org.forgerock.oauth2.core.RefreshToken;
+import org.forgerock.oauth2.core.SigningKeyFixture;
 import org.forgerock.openam.blacklist.Blacklist;
 import org.forgerock.openam.blacklist.Blacklistable;
 import org.forgerock.openam.cts.CTSPersistentStore;
@@ -93,6 +97,23 @@ public final class StatelessTokenStoreTest {
         tokenStore = new StatelessTokenStore(statefulTokenStore, new JwtBuilderFactory(), providerSettingsFactory,
                 logger, clientRegistrationStore, realmNormaliser, oAuth2UrisFactory, tokenBlacklist,
                 cts, tokenAdapter, utils, accessTokenModifier);
+    }
+
+    @Test
+    public void shouldUseTheActiveRsaKeyIdEvenWhenTheProviderPublishesItAsRs256() throws Exception {
+        givenBaseProviderSettings();
+        SigningKeyFixture active = SigningKeyFixture.rsa("active");
+        given(settings.getTokenSigningAlgorithm()).willReturn("RS512");
+        given(settings.getSupportedIDTokenSigningAlgorithms()).willReturn(singleton("RS512"));
+        given(settings.getSigningKeyPair(JwsAlgorithm.RS512)).willReturn(active.pair);
+        given(settings.getJWKSet()).willReturn(json(object(field("keys", array(
+                SigningKeyFixture.rsa("previous").jwk, active.jwk)))));
+
+        AccessToken token = tokenStore.createAccessToken("client_credentials", "Bearer", null, "owner",
+                "client-id", null, singleton("open"), null, null, null, request);
+
+        SignedJwt jwt = new JwtReconstruction().reconstructJwt(token.getTokenId(), SignedJwt.class);
+        assertThat(jwt.getHeader().getKeyId()).isEqualTo("active");
     }
 
     @Test

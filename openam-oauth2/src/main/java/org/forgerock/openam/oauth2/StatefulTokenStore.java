@@ -28,7 +28,6 @@ import jakarta.inject.Named;
 import jakarta.inject.Singleton;
 
 import java.security.Key;
-import java.security.KeyPair;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
@@ -49,7 +48,6 @@ import com.sun.identity.shared.debug.Debug;
 
 import org.forgerock.json.JsonValue;
 import org.forgerock.json.jose.jws.JwsAlgorithm;
-import org.forgerock.json.jose.jws.JwsAlgorithmType;
 import org.forgerock.json.jose.utils.Utils;
 import org.forgerock.oauth2.core.AccessToken;
 import org.forgerock.oauth2.core.AuthorizationCode;
@@ -279,7 +277,7 @@ public class StatefulTokenStore implements OpenIdConnectTokenStore {
         if (StringUtils.isNotEmpty(secret)) {
             clientSecret = secret.getBytes(Utils.CHARSET);
         }
-        final KeyPair signingKeyPair = providerSettings.getSigningKeyPair(
+        final TokenSigningKey signingKey = new TokenSigningKey(providerSettings,
                 JwsAlgorithm.valueOf(signingAlgorithm.toUpperCase()));
         final Key encryptionKey = clientRegistration.getIDTokenEncryptionKey();
 
@@ -288,8 +286,9 @@ public class StatefulTokenStore implements OpenIdConnectTokenStore {
 
         final String acr = getAuthenticationContextClassReference(request);
 
-        final String signingKeyId = generateKid(providerSettings.getJWKSet(), signingAlgorithm);
-        final String encryptionKeyId = generateKid(providerSettings.getJWKSet(), signingAlgorithm);
+        final String signingKeyId = signingKey.getKeyId();
+        // Client registration supplies a single encryption key without a recipient kid (RFC 7516 section 4.1.6).
+        final String encryptionKeyId = null;
 
         final long authTime = resourceOwner.getAuthTime();
 
@@ -310,7 +309,7 @@ public class StatefulTokenStore implements OpenIdConnectTokenStore {
         }
 
         final OpenIdConnectToken oidcToken = new OpenIdConnectToken(signingKeyId, encryptionKeyId,
-                clientSecret, signingKeyPair, encryptionKey, signingAlgorithm, encryptionAlgorithm,
+                clientSecret, signingKey.getKeyPair(), encryptionKey, signingAlgorithm, encryptionAlgorithm,
                 encryptionMethod, clientRegistration.isIDTokenEncryptionEnabled(), iss, subId, clientId,
                 authorizationParty, MILLISECONDS.toSeconds(exp), MILLISECONDS.toSeconds(currentTimeMillis), authTime,
                 nonce, opsId, atHash, cHash, acr, amr, IdGenerator.DEFAULT.generate(), realm);
@@ -385,20 +384,6 @@ public class StatefulTokenStore implements OpenIdConnectTokenStore {
 
         }
 
-    }
-
-    private String generateKid(JsonValue jwkSet, String algorithm) {
-
-        final JwsAlgorithm jwsAlgorithm = JwsAlgorithm.valueOf(algorithm);
-        if (JwsAlgorithmType.RSA.equals(jwsAlgorithm.getAlgorithmType()) ||
-                JwsAlgorithmType.ECDSA.equals(jwsAlgorithm.getAlgorithmType())) {
-            JsonValue jwks = jwkSet.get(OAuth2Constants.JWTTokenParams.KEYS);
-            if (!jwks.isNull() && !jwks.asList().isEmpty()) {
-                return jwks.get(0).get(OAuth2Constants.JWTTokenParams.KEY_ID).asString();
-            }
-        }
-
-        return null;
     }
 
     private List<String> getAMRFromAuthModules(OAuth2Request request, OAuth2ProviderSettings providerSettings) throws ServerException {
