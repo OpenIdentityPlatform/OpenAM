@@ -12,13 +12,14 @@
  * information: "Portions Copyrighted [year] [name of copyright owner]".
  *
  * Copyright 2015-2016 ForgeRock AS.
- * Portions Copyrighted 2025 3A Systems LLC.
+ * Portions Copyright 2025-2026 3A Systems, LLC.
  */
 
 package org.forgerock.openam.sts.tokengeneration;
 
 import static java.util.Locale.*;
 import static java.util.TimeZone.*;
+import static org.forgerock.openam.tokens.TokenType.STS;
 import static org.forgerock.openam.utils.Time.*;
 
 import org.forgerock.json.resource.ResourceException;
@@ -124,12 +125,12 @@ public class CTSTokenPersistenceImpl implements CTSTokenPersistence {
 
     private Token generateToken(String stsId, byte[] tokenBytes, String tokenId, String subjectId,String jti, long issueInstantMillis,
                                 long tokenLifetimeSeconds, TokenType tokenType) {
-        final Token ctsToken = new Token(tokenId, org.forgerock.openam.tokens.TokenType.STS);
+        final Token ctsToken = new Token(tokenId, STS);
         ctsToken.setAttribute(CoreTokenField.BLOB, tokenBytes);
         ctsToken.setAttribute(CoreTokenField.USER_ID, subjectId);
         ctsToken.setAttribute(CoreTokenField.EXPIRY_DATE,
                 timeOf(issueInstantMillis + (tokenLifetimeSeconds * 1000)));
-        //ctsToken.setAttribute(CTS_TOKEN_FIELD_STS_ID, stsId);
+        ctsToken.setAttribute(CTS_TOKEN_FIELD_STS_ID, stsId);
         ctsToken.setAttribute(CTS_TOKEN_FIELD_STS_TOKEN_TYPE, tokenType.name());
         if (jti!=null) {
         	ctsToken.setAttribute(CoreTokenField.STRING_FIFTEEN, jti);
@@ -149,7 +150,7 @@ public class CTSTokenPersistenceImpl implements CTSTokenPersistence {
 
     private TokenFilter buildTokenFilter(QueryFilter<CoreTokenField> queryFilter) {
         return buildReturnAttributes()
-                .withQuery(queryFilter)
+                .withQuery(QueryFilter.and(QueryFilter.equalTo(CoreTokenField.TOKEN_TYPE, STS), queryFilter))
                 .build();
     }
 
@@ -157,10 +158,9 @@ public class CTSTokenPersistenceImpl implements CTSTokenPersistence {
         return new TokenFilterBuilder()
                 .returnAttribute(CoreTokenField.TOKEN_ID)
                 .returnAttribute(CTSTokenPersistence.CTS_TOKEN_FIELD_STS_TOKEN_TYPE)
-                //.returnAttribute(CTSTokenPersistence.CTS_TOKEN_FIELD_STS_ID)
+                .returnAttribute(CTSTokenPersistence.CTS_TOKEN_FIELD_STS_ID)
                 .returnAttribute(CoreTokenField.EXPIRY_DATE)
-                .returnAttribute(CoreTokenField.USER_ID)
-        		.returnAttribute(CoreTokenField.STRING_FIFTEEN);
+                .returnAttribute(CoreTokenField.USER_ID);
     }
 
     private STSIssuedTokenState marshalIssuedTokenState(PartialToken partialToken) throws CTSTokenPersistenceException {
@@ -169,7 +169,9 @@ public class CTSTokenPersistenceImpl implements CTSTokenPersistence {
             final long unixTime = TimeUtils.toUnixTime(timestamp);
             final String userId = partialToken.getValue(CoreTokenField.USER_ID);
             final String tokenType = partialToken.getValue(CTS_TOKEN_FIELD_STS_TOKEN_TYPE);
-            final String stsId = partialToken.getValue(CTS_TOKEN_FIELD_STS_ID);
+            // Tokens persisted before the instance ID was restored have no issuer attribute.
+            final String stsId = partialToken.getFields().contains(CTS_TOKEN_FIELD_STS_ID)
+                    ? partialToken.getValue(CTS_TOKEN_FIELD_STS_ID) : null;
             final String tokenId = partialToken.getValue(CoreTokenField.TOKEN_ID);
             return STSIssuedTokenState.builder()
                     .tokenId(tokenId)
