@@ -12,6 +12,7 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  * Copyright 2014-2016 ForgeRock AS.
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 
 package org.forgerock.openam.oauth2;
@@ -36,20 +37,35 @@ import static org.mockito.BDDMockito.verify;
 import static org.mockito.BDDMockito.when;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 
+import java.nio.charset.StandardCharsets;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
 import java.security.SecureRandom;
+import java.security.interfaces.ECPublicKey;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.concurrent.ConcurrentHashMap;
 
 import org.forgerock.json.JsonValue;
+import org.forgerock.json.jose.common.JwtReconstruction;
+import org.forgerock.json.jose.jwe.SignedThenEncryptedJwt;
+import org.forgerock.json.jose.jws.JwsAlgorithm;
+import org.forgerock.json.jose.jws.SignedJwt;
+import org.forgerock.json.jose.jws.SigningManager;
+import org.forgerock.json.jose.jws.handlers.SigningHandler;
 import org.forgerock.oauth2.core.AccessToken;
 import org.forgerock.oauth2.core.DeviceCode;
+import org.forgerock.oauth2.core.JwkSetUpdateFixture;
 import org.forgerock.oauth2.core.OAuth2ProviderSettings;
 import org.forgerock.oauth2.core.OAuth2ProviderSettingsFactory;
 import org.forgerock.oauth2.core.OAuth2Request;
 import org.forgerock.oauth2.core.OAuth2RequestFactory;
+import org.forgerock.oauth2.core.OAuth2Uris;
 import org.forgerock.oauth2.core.RealmOAuth2ProviderSettings;
 import org.forgerock.oauth2.core.ResourceOwner;
+import org.forgerock.oauth2.core.SigningKeyFixture;
 import org.forgerock.oauth2.core.exceptions.ClientAuthenticationFailureFactory;
 import org.forgerock.oauth2.core.exceptions.InvalidClientException;
 import org.forgerock.oauth2.core.exceptions.InvalidGrantException;
@@ -61,8 +77,10 @@ import org.forgerock.openam.rest.representations.JacksonRepresentationFactory;
 import org.forgerock.openam.utils.Alphabet;
 import org.forgerock.openam.utils.RealmNormaliser;
 import org.forgerock.openam.utils.RecoveryCodeGenerator;
+import org.forgerock.openidconnect.OpenIdConnectClientRegistration;
 import org.forgerock.openidconnect.OpenIdConnectClientRegistrationStore;
 import org.forgerock.util.query.QueryFilter;
+import org.mockito.ArgumentCaptor;
 import org.restlet.Request;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
@@ -124,6 +142,94 @@ public class StatefulTokenStoreTest {
         openAMtokenStore = new StatefulTokenStore(tokenStore, providerSettingsFactory, oAuth2UrisFactory,
                 clientRegistrationStore, realmNormaliser, ssoTokenManager, cookieExtractor, auditLogger, debug,
                 new SecureRandom(), failureFactory, recoveryCodeGenerator, utils);
+    }
+
+    @Test
+    public void shouldKeepTheSigningKeyIdOnlyInTheInnerJwsAcrossRotation() throws Exception {
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+        generator.initialize(2048);
+        KeyPair recipient = generator.generateKeyPair();
+        OpenIdConnectClientRegistration client = givenIdTokenClient("RS256");
+        given(client.isIDTokenEncryptionEnabled()).willReturn(true);
+        given(client.getIDTokenEncryptionResponseAlgorithm()).willReturn("RSA-OAEP");
+        given(client.getIDTokenEncryptionResponseMethod()).willReturn("A128CBC-HS256");
+        given(client.getIDTokenEncryptionKey()).willReturn(recipient.getPublic());
+
+        for (String kid : asList("signing-1", "signing-2")) {
+            SigningKeyFixture signer = SigningKeyFixture.rsa(kid);
+            given(settings.getSigningKeyPair(JwsAlgorithm.RS256)).willReturn(signer.pair);
+            given(settings.getJWKSet()).willReturn(json(object(field("keys", array(signer.jwk)))));
+
+            SignedThenEncryptedJwt token = new JwtReconstruction().reconstructJwt(
+                    createIdToken(), SignedThenEncryptedJwt.class);
+            assertThat(token.getHeader().getParameters()).doesNotContainKey("kid");
+            SigningHandler verifier = spy(new SigningManager().newRsaSigningHandler(signer.pair.getPublic()));
+            assertThat(token.decryptAndVerify(recipient.getPrivate(), verifier)).isTrue();
+
+            // SignedThenEncryptedJwt exposes the nested JWS signing input only through the verifier.
+            ArgumentCaptor<byte[]> input = ArgumentCaptor.forClass(byte[].class);
+            verify(verifier).verify(eq(JwsAlgorithm.RS256), input.capture(), any(byte[].class));
+            String signed = new String(input.getValue(), StandardCharsets.US_ASCII);
+            byte[] header = Base64.getUrlDecoder().decode(signed.substring(0, signed.indexOf('.')));
+            assertThat(new ObjectMapper().readTree(header).path("kid").asText()).isEqualTo(kid);
+        }
+    }
+
+    @Test
+    public void shouldIdentifyTheActiveEcSigningKeyInAMixedJwkSet() throws Exception {
+        givenIdTokenClient("ES256");
+        SigningKeyFixture active = SigningKeyFixture.ec("active");
+        given(settings.getSigningKeyPair(JwsAlgorithm.ES256)).willReturn(active.pair);
+        given(settings.getJWKSet()).willReturn(json(object(field("keys", array(
+                SigningKeyFixture.rsa("rsa").jwk, SigningKeyFixture.ec("previous").jwk, active.jwk)))));
+
+        SignedJwt token = new JwtReconstruction().reconstructJwt(createIdToken(), SignedJwt.class);
+        assertThat(token.getHeader().getKeyId()).isEqualTo("active");
+        assertThat(token.verify(new SigningManager().newEcdsaVerificationHandler(
+                (ECPublicKey) active.pair.getPublic()))).isTrue();
+    }
+
+    @Test
+    public void shouldSignIdTokenWhenRealmChangesDuringKeyLookup() throws Exception {
+        givenIdTokenClient("ES256");
+        JwkSetUpdateFixture update = new JwkSetUpdateFixture(settings);
+
+        update.assertSignedWithEcKey(createIdToken());
+    }
+
+    @Test
+    public void shouldOmitSigningKeyIdWhenOnlyAnEncryptionKeyMatches() throws Exception {
+        givenIdTokenClient("ES256");
+        SigningKeyFixture signer = SigningKeyFixture.ec("encryption");
+        signer.jwk.put("use", "enc");
+        given(settings.getSigningKeyPair(JwsAlgorithm.ES256)).willReturn(signer.pair);
+        given(settings.getJWKSet()).willReturn(json(object(field("keys", array(
+                SigningKeyFixture.ec("other").jwk, signer.jwk)))));
+
+        SignedJwt token = new JwtReconstruction().reconstructJwt(createIdToken(), SignedJwt.class);
+        assertThat(token.getHeader().getParameters()).doesNotContainKey("kid");
+    }
+
+    private OpenIdConnectClientRegistration givenIdTokenClient(String algorithm) throws Exception {
+        OAuth2Uris uris = mock(OAuth2Uris.class);
+        OpenIdConnectClientRegistration client = mock(OpenIdConnectClientRegistration.class);
+        given(providerSettingsFactory.get(oAuth2Request)).willReturn(settings);
+        given(oAuth2UrisFactory.get(oAuth2Request)).willReturn(uris);
+        given(uris.getIssuer()).willReturn("https://issuer.example");
+        given(oAuth2Request.getParameter("realm")).willReturn("/");
+        given(realmNormaliser.normalise("/")).willReturn("/");
+        given(oAuth2Request.getToken(DeviceCode.class)).willReturn(mock(DeviceCode.class));
+        given(clientRegistrationStore.get("client", oAuth2Request)).willReturn(client);
+        given(client.getIDTokenSignedResponseAlgorithm()).willReturn(algorithm);
+        given(client.getSubValue("user", settings)).willReturn("user");
+        given(client.getJwtTokenLifeTime(settings)).willReturn(60000L);
+        return client;
+    }
+
+    private String createIdToken() throws Exception {
+        ResourceOwner owner = mock(ResourceOwner.class);
+        given(owner.getId()).willReturn("user");
+        return openAMtokenStore.createOpenIDToken(owner, "client", "client", "nonce", null, oAuth2Request).getTokenId();
     }
 
     @Test
