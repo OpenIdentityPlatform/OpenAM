@@ -14,7 +14,7 @@
  * Copyright 2014-2016 ForgeRock AS.
  * Portions Copyrighted 2015 Nomura Research Institute, Ltd.
  * Portions copyright 2019 Open Source Solution Technology Corporation
- * Portions Copyrighted 2024-2026 3A Systems LLC.
+ * Portions Copyright 2024-2026 3A Systems, LLC.
  */
 
 package org.forgerock.oauth2.core;
@@ -55,6 +55,7 @@ import org.forgerock.oauth2.core.exceptions.ServerException;
 import org.forgerock.oauth2.core.exceptions.UnauthorizedClientException;
 import org.forgerock.oauth2.core.exceptions.UnsupportedResponseTypeException;
 import org.forgerock.oauth2.resources.ResourceSetStore;
+import org.forgerock.openam.core.DNWrapper;
 import org.forgerock.openam.oauth2.OAuth2Constants;
 import org.forgerock.openam.oauth2.OAuthProblemException;
 import org.forgerock.openam.oauth2.OpenAMAuthenticationMethod;
@@ -74,7 +75,6 @@ import com.sun.identity.idm.IdRepoException;
 import com.sun.identity.idm.IdUtils;
 import com.sun.identity.shared.debug.Debug;
 import com.sun.identity.shared.encode.Hash;
-import com.sun.identity.sm.DNMapper;
 import com.sun.identity.sm.SMSException;
 import com.sun.identity.sm.ServiceConfigManager;
 import com.sun.identity.sm.ServiceListener;
@@ -97,6 +97,7 @@ public class RealmOAuth2ProviderSettings implements OAuth2ProviderSettings {
     private final String realm;
     private final ResourceSetStore resourceSetStore;
     private final ServiceConfigManagerFactory serviceConfigManagerFactory;
+    private final DNWrapper dnWrapper;
     private ScopeValidator scopeValidator;
     private volatile Template loginUrlTemplate;
 
@@ -110,6 +111,13 @@ public class RealmOAuth2ProviderSettings implements OAuth2ProviderSettings {
      */
     public RealmOAuth2ProviderSettings(OpenAMSettings settings, String realm, ResourceSetStore resourceSetStore,
                                        ServiceConfigManagerFactory serviceConfigManagerFactory) {
+        this(settings, realm, resourceSetStore, serviceConfigManagerFactory, new DNWrapper());
+    }
+
+    @VisibleForTesting
+    RealmOAuth2ProviderSettings(OpenAMSettings settings, String realm, ResourceSetStore resourceSetStore,
+                                ServiceConfigManagerFactory serviceConfigManagerFactory, DNWrapper dnWrapper) {
+        this.dnWrapper = dnWrapper;
         this.settings = settings;
         this.realm = realm;
         this.resourceSetStore = resourceSetStore;
@@ -134,7 +142,8 @@ public class RealmOAuth2ProviderSettings implements OAuth2ProviderSettings {
     }
 
     private final Map<String, Set<String>> attributeCache = new HashMap<String, Set<String>>();
-    private final List<Map<String, Object>> jwks = new ArrayList<Map<String, Object>>();
+    // Guarded by attributeCache. Readers may keep a snapshot across a configuration change.
+    private List<Map<String, Object>> jwkSnapshot = Collections.emptyList();
     private Set<String> supportedScopesWithoutTranslations;
     private Set<String> supportedClaimsWithoutTranslations;
 
@@ -600,8 +609,9 @@ public class RealmOAuth2ProviderSettings implements OAuth2ProviderSettings {
 
     @Override
     public JsonValue getJWKSet() throws ServerException {
-        synchronized (jwks) {
-            if (jwks.isEmpty()) {
+        synchronized (attributeCache) {
+            if (jwkSnapshot.isEmpty()) {
+                List<Map<String, Object>> jwks = new ArrayList<>();
                 try {
                     KeyPair rsaPair = settings.getSigningKeyPair(realm, JwsAlgorithm.RS256);
                     Key rsaKey = rsaPair == null ? null : rsaPair.getPublic();
@@ -637,9 +647,11 @@ public class RealmOAuth2ProviderSettings implements OAuth2ProviderSettings {
                 } catch (SMSException | SSOException e) {
                     throw new ServerException(e);
                 }
+                jwks.replaceAll(Collections::unmodifiableMap);
+                jwkSnapshot = Collections.unmodifiableList(jwks);
             }
+            return new JsonValue(Collections.singletonMap("keys", jwkSnapshot));
         }
-        return new JsonValue(Collections.singletonMap("keys", jwks));
     }
 
     /**
@@ -1034,7 +1046,7 @@ public class RealmOAuth2ProviderSettings implements OAuth2ProviderSettings {
                 }
                 synchronized (attributeCache) {
                     attributeCache.clear();
-                    jwks.clear();
+                    jwkSnapshot = Collections.emptyList();
                     loginUrlTemplate = null;
                     supportedClaimsWithoutTranslations=null;
                     supportedScopesWithoutTranslations=null;
@@ -1045,7 +1057,7 @@ public class RealmOAuth2ProviderSettings implements OAuth2ProviderSettings {
                             realm + " realm. ServiceName: " + serviceName + " version: " + version + " orgName: " +
                             orgName + " groupName: " + groupName + " serviceComponent: " + serviceComponent +
                             " type (modified=4, delete=2, add=1): " + type + " realm as DN: "
-                            + DNMapper.orgNameToDN(realm));
+                            + dnWrapper.orgNameToDN(realm));
                 }
             }
         }
@@ -1059,7 +1071,7 @@ public class RealmOAuth2ProviderSettings implements OAuth2ProviderSettings {
             return OAuth2Constants.OAuth2ProviderService.NAME.equals(serviceName) &&
                     OAuth2Constants.OAuth2ProviderService.VERSION.equals(version) &&
                     (orgName != null) &&
-                    orgName.equalsIgnoreCase(DNMapper.orgNameToDN(realm));
+                    orgName.equalsIgnoreCase(dnWrapper.orgNameToDN(realm));
         }
     }
 }

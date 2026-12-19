@@ -12,7 +12,7 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  * Copyright 2016 ForgeRock AS.
- * Portions copyright 2026 3A Systems LLC.
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 package org.forgerock.openam.oauth2;
 
@@ -34,6 +34,7 @@ import org.forgerock.json.jose.jws.JwsAlgorithm;
 import org.forgerock.json.jose.jws.SignedJwt;
 import org.forgerock.oauth2.core.AccessToken;
 import org.forgerock.oauth2.core.AuthorizationCode;
+import org.forgerock.oauth2.core.JwkSetUpdateFixture;
 import org.forgerock.oauth2.core.OAuth2ProviderSettings;
 import org.forgerock.oauth2.core.OAuth2ProviderSettingsFactory;
 import org.forgerock.oauth2.core.OAuth2Request;
@@ -114,6 +115,21 @@ public final class StatelessTokenStoreTest {
 
         SignedJwt jwt = new JwtReconstruction().reconstructJwt(token.getTokenId(), SignedJwt.class);
         assertThat(jwt.getHeader().getKeyId()).isEqualTo("active");
+    }
+
+    @Test
+    public void shouldSignAccessTokenWhenRealmChangesDuringKeyLookup() throws Exception {
+        givenBaseProviderSettings();
+        given(request.getParameter("realm")).willReturn("/");
+        given(realmNormaliser.normalise("/")).willReturn("/");
+        given(settings.getTokenSigningAlgorithm()).willReturn("ES256");
+        given(settings.getSupportedIDTokenSigningAlgorithms()).willReturn(singleton("ES256"));
+        JwkSetUpdateFixture update = new JwkSetUpdateFixture(settings);
+
+        AccessToken token = tokenStore.createAccessToken("client_credentials", "Bearer", null, "owner",
+                "client-id", null, singleton("open"), null, null, null, request);
+
+        update.assertSignedWithEcKey(token.getTokenId());
     }
 
     @Test

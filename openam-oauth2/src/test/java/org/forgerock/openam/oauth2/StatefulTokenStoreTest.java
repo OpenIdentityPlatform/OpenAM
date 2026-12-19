@@ -57,6 +57,7 @@ import org.forgerock.json.jose.jws.SigningManager;
 import org.forgerock.json.jose.jws.handlers.SigningHandler;
 import org.forgerock.oauth2.core.AccessToken;
 import org.forgerock.oauth2.core.DeviceCode;
+import org.forgerock.oauth2.core.JwkSetUpdateFixture;
 import org.forgerock.oauth2.core.OAuth2ProviderSettings;
 import org.forgerock.oauth2.core.OAuth2ProviderSettingsFactory;
 import org.forgerock.oauth2.core.OAuth2Request;
@@ -186,6 +187,14 @@ public class StatefulTokenStoreTest {
         assertThat(token.getHeader().getKeyId()).isEqualTo("active");
         assertThat(token.verify(new SigningManager().newEcdsaVerificationHandler(
                 (ECPublicKey) active.pair.getPublic()))).isTrue();
+    }
+
+    @Test
+    public void shouldSignIdTokenWhenRealmChangesDuringKeyLookup() throws Exception {
+        givenIdTokenClient("ES256");
+        JwkSetUpdateFixture update = new JwkSetUpdateFixture(settings);
+
+        update.assertSignedWithEcKey(createIdToken());
     }
 
     @Test
