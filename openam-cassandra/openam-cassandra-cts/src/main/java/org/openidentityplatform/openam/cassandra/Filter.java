@@ -24,7 +24,7 @@ import java.util.TreeMap;
 
 import jakarta.inject.Inject;
 
-import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.forgerock.guice.core.InjectorHolder;
 import org.forgerock.openam.tokens.CoreTokenField;
 
@@ -59,7 +59,7 @@ public class Filter {
 		}
 		if (field2value.size()==1) {
 			for (String field : field2value.keySet()) {
-				if (!StringUtils.equalsIgnoreCase("coreTokenId", field) && !StringUtils.equalsIgnoreCase("coreTokenString13", field)) {
+				if (!Strings.CI.equals("coreTokenId", field) && !Strings.CI.equals("coreTokenString13", field)) {
 					return field;
 				}
 			}
@@ -69,7 +69,7 @@ public class Filter {
 	
 	public Boolean allowFilter() {
 		// Additional predicates such as token type filter non-key columns within the user partition.
-		return field2value.size() > 1 || StringUtils.equalsIgnoreCase(getTable(), dataLayerConfiguration.getTableName());
+		return field2value.size() > 1 || Strings.CI.equals(getTable(), dataLayerConfiguration.getTableName());
 	}
 	
 	public static Filter and(List<Filter> filters) {
