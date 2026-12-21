@@ -24,7 +24,7 @@
  *
  * $Id: NameIDMappingResponseImpl.java,v 1.2 2008/06/25 05:48:00 qcheng Exp $
  *
- * Portions Copyrighted 2026 3A Systems, LLC
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 
 package com.sun.identity.saml2.protocol.impl;
@@ -236,14 +236,13 @@ public class NameIDMappingResponseImpl extends StatusResponseImpl
         if (extensions != null) {
             result.append(extensions.toXMLString(includeNSPrefix, declareNS));
         }
+        result.append(status.toXMLString(includeNSPrefix, declareNS));
         if (nameID != null) {
             result.append(nameID.toXMLString(includeNSPrefix,declareNS));
         }
         if (encryptedID != null) {
             result.append(encryptedID.toXMLString(includeNSPrefix,declareNS));
         }
-        
-        result.append(status.toXMLString(includeNSPrefix, declareNS));
 
         result.append("</").append(NSP).append(elementName).append(">");
         
