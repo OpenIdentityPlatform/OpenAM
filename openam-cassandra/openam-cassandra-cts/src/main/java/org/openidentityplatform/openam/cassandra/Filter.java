@@ -20,6 +20,7 @@ package org.openidentityplatform.openam.cassandra;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 
 import jakarta.inject.Inject;
@@ -29,14 +30,18 @@ import org.forgerock.guice.core.InjectorHolder;
 import org.forgerock.openam.tokens.CoreTokenField;
 
 import com.datastax.oss.driver.api.core.CqlIdentifier;
+import com.datastax.oss.driver.api.core.cql.Row;
 import com.datastax.oss.driver.api.querybuilder.relation.Relation;
 import com.datastax.oss.driver.internal.querybuilder.relation.DefaultColumnRelationBuilder;
+import com.google.common.collect.HashMultimap;
+import com.google.common.collect.SetMultimap;
 
 import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.*;
 
 public class Filter {
 	final DataLayerConfiguration dataLayerConfiguration;
 	private boolean hasUserIdEquality;
+	private final SetMultimap<String, Object> excludedValues = HashMultimap.create();
 
 	
 	@Inject
@@ -57,7 +62,8 @@ public class Filter {
 		if (hasUserIdEquality && !field2value.containsKey(CoreTokenField.TOKEN_ID.toString())) {
 			return CoreTokenField.USER_ID.toString();
 		}
-		if (field2value.size()==1) {
+		// Removing a negated predicate from CQL does not imply a view exists for the remaining field.
+		if (field2value.size() == 1 && excludedValues.isEmpty()) {
 			for (String field : field2value.keySet()) {
 				if (!Strings.CI.equals("coreTokenId", field) && !Strings.CI.equals("coreTokenString13", field)) {
 					return field;
@@ -78,6 +84,7 @@ public class Filter {
 			res.clauses.addAll(filter.clauses);
 			res.field2value.putAll(filter.field2value);
 			res.hasUserIdEquality |= filter.hasUserIdEquality;
+			res.excludedValues.putAll(filter.excludedValues);
 		}
 		return res;
 	}
@@ -90,6 +97,26 @@ public class Filter {
 		return res; 
 	}
 	
+	static Filter notEqual(String name, Object value) {
+		Filter filter = InjectorHolder.getInstance(Filter.class);
+		filter.excludedValues.put(name, value);
+		return filter;
+	}
+
+	Set<String> excludedColumns() {
+		return excludedValues.keySet();
+	}
+
+	boolean excludes(Row row) {
+		for (String column : excludedValues.keySet()) {
+			// getObject preserves null for absent fields, including integers with no value.
+			if (excludedValues.containsEntry(column, row.getObject(column))) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	public static Filter greaterThan(String name, Object value) {
 		final Filter res=InjectorHolder.getInstance(Filter.class);
 		res.field2value.put(name, value);

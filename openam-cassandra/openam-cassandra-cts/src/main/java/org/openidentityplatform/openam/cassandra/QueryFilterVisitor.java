@@ -12,14 +12,13 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  * Copyright 2019 Open Identity Platform Community.
- * Portions copyright 2025 3A Systems LLC.
+ * Portions Copyright 2025-2026 3A Systems, LLC.
  */
 
 package org.openidentityplatform.openam.cassandra;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Calendar;
 import java.util.List;
 
@@ -27,6 +26,7 @@ import jakarta.inject.Inject;
 
 import org.forgerock.openam.tokens.CoreTokenField;
 import org.forgerock.openam.tokens.TokenType;
+import org.forgerock.util.query.BaseQueryFilterVisitor;
 import org.forgerock.util.query.QueryFilter;
 
 public class QueryFilterVisitor implements org.forgerock.util.query.QueryFilterVisitor<Filter, Void, CoreTokenField> {
@@ -56,12 +56,17 @@ public class QueryFilterVisitor implements org.forgerock.util.query.QueryFilterV
 
     @Override
     public Filter visitNotFilter(Void aVoid, QueryFilter<CoreTokenField> queryFilter) {
-        //return Filter.not(queryFilter.accept(this, null));
-		Filter res=queryFilter.accept(this, null);
-		return Filter.and(Arrays.asList( new Filter[] {
-				Filter.greaterThan(res.field2value.keySet().iterator().next(), res.field2value.values().iterator().next()),
-				Filter.lessThan(res.field2value.keySet().iterator().next(), res.field2value.values().iterator().next())
-		}));
+        // CQL SELECT cannot express !=. Only a direct equality can be evaluated as an exclusion.
+        try {
+            return queryFilter.accept(new BaseQueryFilterVisitor<Filter, Void, CoreTokenField>() {
+                @Override
+                public Filter visitEqualsFilter(Void ignored, CoreTokenField field, Object value) {
+                    return Filter.notEqual(field.toString(), convert(field, value));
+                }
+            }, null);
+        } catch (UnsupportedOperationException e) {
+            throw new UnsupportedOperationException("Cassandra CTS supports NOT only on equality filters", e);
+        }
     }
 
     @Override

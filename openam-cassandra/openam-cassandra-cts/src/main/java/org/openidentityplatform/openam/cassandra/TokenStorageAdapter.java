@@ -36,6 +36,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Function;
 
 import jakarta.inject.Inject;
 
@@ -274,46 +275,13 @@ public class TokenStorageAdapter implements org.forgerock.openam.sm.datalayer.ap
      */
 	@Override
 	public Collection<Token> query(TokenFilter query) throws DataLayerException {
-		final Collection<Token> res = new ArrayList<Token>();
 		try {
-			final Filter filter=query.getQuery().accept(new org.openidentityplatform.openam.cassandra.QueryFilterVisitor(),null);
-			Select select=selectFrom(cfg.getKeySpace(),filter.getTable()).all();
-    		for(Relation clause : filter.clauses) { 
-    			select=select.where(clause);
-    		}
-    		if (filter.allowFilter()) {
-    			select=select.allowFiltering();
-    		}
-    		if (query.getSizeLimit()>0) {
-    			select=select.limit(query.getSizeLimit());
-    		}
-    		BoundStatement statement=getPreparedStatement(select.build()).bind();
-    		for (Entry<String, Object> field2value : filter.field2value.entrySet()) {
-    			final Object value=field2value.getValue();
-    			if (value!=null) {
-					if (value instanceof TokenType) {
-						statement=statement.setString(field2value.getKey(), value.toString());
-					}else if (value instanceof Calendar) {
-						statement=statement.setInstant(field2value.getKey(), ((Calendar) value).toInstant());
-					}else if (value instanceof byte[]) {
-						statement=statement.setByteBuffer(field2value.getKey(), ByteBuffer.wrap((byte[]) value));
-					}else if (value instanceof String) {
-						statement=statement.setString(field2value.getKey(), (String)value);
-					}else if (value instanceof Integer) {
-						statement=statement.setInt(field2value.getKey(), (Integer)value);
-					}
-				}
-			}
-    		if (query.getTimeLimit().getValue()>0 && query.getTimeLimit().to(TimeUnit.MILLISECONDS)<=Integer.MAX_VALUE) {
-    			statement=statement.setTimeout(Duration.ofMillis(query.getTimeLimit().to(TimeUnit.MILLISECONDS)));
-    		}
-    		for(final Row row: new ExecuteCallback(ConnectionFactoryProvider.profile,getSession(),statement).execute()) {
-    			res.add(Row2Token(row));
-    		}
+			Filter filter = query.getQuery().accept(new QueryFilterVisitor(), null);
+			Select select = selectFrom(cfg.getKeySpace(), filter.getTable()).all();
+			return executeQuery(query, filter, select, this::Row2Token);
 		} catch (Throwable e) {
-			throw new DataLayerException(MessageFormat.format("query {0}",query), e);
+			throw new DataLayerException(MessageFormat.format("query {0}", query), e);
 		}
-		return res;
 	}
 
 
@@ -398,51 +366,67 @@ public class TokenStorageAdapter implements org.forgerock.openam.sm.datalayer.ap
      */
 	@Override
 	public Collection<PartialToken> partialQuery(TokenFilter query) throws DataLayerException {
-		final Collection<PartialToken> res = new ArrayList<PartialToken>();
 		try {
 			if (query.getQuery().accept(BLACKLIST_QUERY, null)) {
 				return Collections.emptyList();
 			}
-			final Set<CoreTokenField> requestedCoreTokenFields=query.getReturnFields();
-			final Set<String> requestedAttributes=new TreeSet<String>(String.CASE_INSENSITIVE_ORDER);
-			for (CoreTokenField tokenField : requestedCoreTokenFields) 
-				requestedAttributes.add(tokenField.toString());
-			requestedAttributes.add("coreTokenId");
-			final Filter filter=query.getQuery().accept(new org.openidentityplatform.openam.cassandra.QueryFilterVisitor(),null);
-    		Select select=selectFrom(cfg.getKeySpace(),filter.getTable()).columns(requestedAttributes.toArray(new String[0]));
-    		for(Relation clause : filter.clauses) { 
-    			select=select.where(clause);
-    		}
-    		if (filter.allowFilter()) {
-    			select=select.allowFiltering();
-    		}
-    		BoundStatement statement=getPreparedStatement(select.build()).bind();
-    		for (Entry<String, Object> field2value : filter.field2value.entrySet()) {
-    			final Object value=field2value.getValue();
-    			if (value!=null) {
-					if (value instanceof TokenType) {
-						statement=statement.setString(field2value.getKey(), value.toString());
-					}else if (value instanceof Calendar) {
-						statement=statement.setInstant(field2value.getKey(), ((Calendar) value).toInstant());
-					}else if (value instanceof byte[]) {
-						statement=statement.setByteBuffer(field2value.getKey(), ByteBuffer.wrap((byte[]) value));
-					}else if (value instanceof String) {
-						statement=statement.setString(field2value.getKey(), (String)value);
-					}else if (value instanceof Integer) {
-						statement=statement.setInt(field2value.getKey(), (Integer)value);
-					}
-				}
+			Filter filter = query.getQuery().accept(new QueryFilterVisitor(), null);
+			Set<CoreTokenField> fields = query.getReturnFields();
+			Set<String> columns = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+			for (CoreTokenField field : fields) {
+				columns.add(field.toString());
 			}
-    		if (query.getTimeLimit().getValue()>0 && query.getTimeLimit().to(TimeUnit.MILLISECONDS)<=Integer.MAX_VALUE) {
-    			statement=statement.setTimeout(Duration.ofMillis(query.getTimeLimit().to(TimeUnit.MILLISECONDS)));
-    		}
-    		for(final Row row: new ExecuteCallback(ConnectionFactoryProvider.profile,getSession(),statement).execute()) {
-    			res.add(Row2ParitalToken(requestedCoreTokenFields,row));
-    		}
+			columns.add(CoreTokenField.TOKEN_ID.toString());
+			// Read the columns needed for exclusions without adding them to the returned PartialToken.
+			columns.addAll(filter.excludedColumns());
+			Select select = selectFrom(cfg.getKeySpace(), filter.getTable()).columns(columns.toArray(new String[0]));
+			return executeQuery(query, filter, select, row -> Row2ParitalToken(fields, row));
 		} catch (Throwable e) {
 			throw new DataLayerException(MessageFormat.format("partialQuery {0}", query), e);
 		}
-		return res;
+	}
+
+	private <T> Collection<T> executeQuery(TokenFilter query, Filter filter, Select select, Function<Row, T> convert)
+			throws DataLayerException, ExecutionException {
+		for (Relation clause : filter.clauses) {
+			select = select.where(clause);
+		}
+		if (filter.allowFilter()) {
+			select = select.allowFiltering();
+		}
+		int limit = query.getSizeLimit();
+		// A CQL limit would count rows that are discarded by the adapter.
+		if (limit > 0 && filter.excludedColumns().isEmpty()) {
+			select = select.limit(limit);
+		}
+		BoundStatement statement = getPreparedStatement(select.build()).bind();
+		for (Entry<String, Object> entry : filter.field2value.entrySet()) {
+			Object value = entry.getValue();
+			if (value instanceof String) {
+				statement = statement.setString(entry.getKey(), (String) value);
+			} else if (value instanceof Integer) {
+				statement = statement.setInt(entry.getKey(), (Integer) value);
+			} else if (value instanceof Instant) {
+				statement = statement.setInstant(entry.getKey(), (Instant) value);
+			} else if (value instanceof ByteBuffer) {
+				statement = statement.setByteBuffer(entry.getKey(), (ByteBuffer) value);
+			}
+		}
+		long timeout = query.getTimeLimit().to(TimeUnit.MILLISECONDS);
+		if (timeout > 0 && timeout <= Integer.MAX_VALUE) {
+			statement = statement.setTimeout(Duration.ofMillis(timeout));
+		}
+		Collection<T> results = new ArrayList<>();
+		for (Row row : new ExecuteCallback(ConnectionFactoryProvider.profile, getSession(), statement).execute()) {
+			if (filter.excludes(row)) {
+				continue;
+			}
+			results.add(convert.apply(row));
+			if (limit > 0 && results.size() == limit) {
+				break;
+			}
+		}
+		return results;
 	}
 
 	Token Row2Token(Row row) {
