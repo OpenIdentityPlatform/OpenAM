@@ -12,27 +12,59 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  * Copyright 2016 ForgeRock AS.
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 
 package org.forgerock.oauth2.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.mock;
 
 import java.math.BigInteger;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
 import java.security.interfaces.ECPublicKey;
 import java.security.spec.ECPoint;
+import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.Map;
 
 import com.sun.identity.shared.encode.Hash;
+import com.sun.identity.sm.ServiceConfigManager;
+import org.forgerock.json.JsonValue;
 import org.forgerock.json.jose.jwk.KeyUse;
+import org.forgerock.json.jose.jws.JwsAlgorithm;
 import org.forgerock.json.jose.jws.SupportedEllipticCurve;
+import org.forgerock.openam.oauth2.OAuth2Constants.OAuth2ProviderService;
+import org.forgerock.openam.sm.ServiceConfigManagerFactory;
+import org.forgerock.openam.utils.OpenAMSettings;
 import org.forgerock.util.encode.Base64url;
 import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 public class OAuth2ProviderSettingsTest {
+
+    @Test
+    public void shouldPublishTheAvailableEcSigningKeyWhenOtherAliasesAreMissing() throws Exception {
+        OpenAMSettings settings = mock(OpenAMSettings.class);
+        ServiceConfigManagerFactory factory = mock(ServiceConfigManagerFactory.class);
+        ServiceConfigManager manager = mock(ServiceConfigManager.class);
+        given(manager.addListener(any())).willReturn("listener");
+        given(factory.create(OAuth2ProviderService.NAME, OAuth2ProviderService.VERSION)).willReturn(manager);
+        given(settings.getSetting("/", OAuth2ProviderService.TOKEN_SIGNING_ECDSA_KEYSTORE_ALIAS))
+                .willReturn(new LinkedHashSet<>(Arrays.asList("ES256|missing", "ES384|active")));
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("EC");
+        generator.initialize(384);
+        KeyPair pair = generator.generateKeyPair();
+        given(settings.getSigningKeyPair("/", JwsAlgorithm.ES384)).willReturn(pair);
+
+        JsonValue keys = new RealmOAuth2ProviderSettings(settings, "/", null, factory).getJWKSet().get("keys");
+
+        assertThat(keys.asList()).hasSize(1);
+        assertThat(keys.get(0).get("alg").asString()).isEqualTo("ES384");
+    }
 
     @Test(dataProvider = "ellipticCurves")
     public void shouldGenerateCorrectEllipticCurveJWKs(SupportedEllipticCurve curve) throws Exception {

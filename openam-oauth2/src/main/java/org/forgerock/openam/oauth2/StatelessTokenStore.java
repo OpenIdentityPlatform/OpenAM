@@ -31,7 +31,6 @@ import static org.forgerock.openam.utils.Time.newDate;
 
 import jakarta.inject.Inject;
 import jakarta.inject.Named;
-import java.security.interfaces.ECPrivateKey;
 import java.security.interfaces.ECPublicKey;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -61,7 +60,6 @@ import org.forgerock.json.jose.common.JwtReconstruction;
 import org.forgerock.json.jose.exceptions.InvalidJwtException;
 import org.forgerock.json.jose.jwe.CompressionAlgorithm;
 import org.forgerock.json.jose.jws.JwsAlgorithm;
-import org.forgerock.json.jose.jws.JwsAlgorithmType;
 import org.forgerock.json.jose.jws.SignedJwt;
 import org.forgerock.json.jose.jws.SigningManager;
 import org.forgerock.json.jose.jws.handlers.SigningHandler;
@@ -298,36 +296,20 @@ public class StatelessTokenStore implements TokenStore {
 
         JwsAlgorithm signingAlgorithm = getSigningAlgorithm(request);
         CompressionAlgorithm compressionAlgorithm = getCompressionAlgorithm(request);
-        
-        final String encryptionKeyId = generateKid(providerSettings.getJWKSet(), signingAlgorithm.toString());
-        
-        SignedJwt jwt = jwtBuilder.jws(getTokenSigningHandler(request, signingAlgorithm))
+        TokenSigningKey signingKey = new TokenSigningKey(providerSettings, signingAlgorithm);
+
+        SignedJwt jwt = jwtBuilder.jws(signingKey.newStatelessSigningHandler())
                 .claims(claimsSetBuilder.build())
                 .headers()
                 .alg(signingAlgorithm)
                 .zip(compressionAlgorithm)
-                .headerIfNotNull("kid", encryptionKeyId)
+                .headerIfNotNull("kid", signingKey.getKeyId())
                 .done()
                 .asJwt();
         StatelessAccessToken accessToken = new StatelessAccessToken(jwt, jwt.build());
         request.setToken(AccessToken.class, accessToken);
         createStatelessTokenMetadata(jwtId, expiryTime.getMillis(), accessToken);
         return accessToken;
-    }
-    
-
-    private String generateKid(JsonValue jwkSet, String algorithm) {
-
-        final JwsAlgorithm jwsAlgorithm = JwsAlgorithm.valueOf(algorithm);
-        if (JwsAlgorithmType.RSA.equals(jwsAlgorithm.getAlgorithmType()) ||
-                JwsAlgorithmType.ECDSA.equals(jwsAlgorithm.getAlgorithmType())) {
-            JsonValue jwks = jwkSet.get(OAuth2Constants.JWTTokenParams.KEYS);
-            if (!jwks.isNull() && !jwks.asList().isEmpty()) {
-                return jwks.get(0).get(OAuth2Constants.JWTTokenParams.KEY_ID).asString();
-            }
-        }
-
-        return null;
     }
 
     private CompressionAlgorithm getCompressionAlgorithm(final OAuth2Request request)
@@ -364,32 +346,6 @@ public class StatelessTokenStore implements TokenStore {
             // If the client is not registered, then returns null.
         }
         return clientRegistration;
-    }
-
-    private SigningHandler getTokenSigningHandler(OAuth2Request request, JwsAlgorithm signingAlgorithm)
-            throws NotFoundException, ServerException {
-        try {
-            OAuth2ProviderSettings providerSettings = providerSettingsFactory.get(request);
-            switch (signingAlgorithm.getAlgorithmType()) {
-                case HMAC: {
-                    return new SigningManager().newHmacSigningHandler(
-                            Base64.decode(providerSettings.getTokenHmacSharedSecret()));
-                }
-                case RSA: {
-                    return new SigningManager().newRsaSigningHandler(
-                            providerSettings.getSigningKeyPair(signingAlgorithm).getPrivate());
-                }
-                case ECDSA: {
-                    return new SigningManager().newEcdsaSigningHandler(
-                            (ECPrivateKey) providerSettings.getSigningKeyPair(signingAlgorithm).getPrivate());
-                }
-                default: {
-                    throw new ServerException("Unsupported Token signing algorithm");
-                }
-            }
-        } catch (IllegalArgumentException e) {
-            throw new ServerException("Invalid Token signing algorithm");
-        }
     }
 
     private SigningHandler getTokenVerificationHandler(OAuth2ProviderSettings providerSettings, JwsAlgorithm signingAlgorithm)
@@ -600,7 +556,8 @@ public class StatelessTokenStore implements TokenStore {
 
         JwsAlgorithm signingAlgorithm = getSigningAlgorithm(request);
         CompressionAlgorithm compressionAlgorithm = getCompressionAlgorithm(request);
-        SignedJwt jwt = jwtBuilder.jws(getTokenSigningHandler(request, signingAlgorithm))
+        TokenSigningKey signingKey = new TokenSigningKey(providerSettings, signingAlgorithm);
+        SignedJwt jwt = jwtBuilder.jws(signingKey.newStatelessSigningHandler())
                 .claims(claimsSetBuilder.build())
                 .headers()
                 .alg(signingAlgorithm)
