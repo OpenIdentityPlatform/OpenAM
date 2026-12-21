@@ -28,6 +28,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.concurrent.Callable;
@@ -38,7 +39,6 @@ import java.util.TreeSet;
 
 import jakarta.inject.Inject;
 
-import org.apache.commons.lang3.StringUtils;
 import org.forgerock.openam.cts.api.fields.CoreTokenFieldTypes;
 import org.forgerock.openam.cts.api.filter.TokenFilter;
 import org.forgerock.openam.cts.api.tokens.Token;
@@ -52,6 +52,7 @@ import org.forgerock.openam.sm.datalayer.api.query.PartialToken;
 import org.forgerock.openam.tokens.CoreTokenField;
 import org.forgerock.openam.tokens.TokenType;
 import org.forgerock.util.Options;
+import org.forgerock.util.query.QueryFilter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.*;
@@ -315,20 +316,93 @@ public class TokenStorageAdapter implements org.forgerock.openam.sm.datalayer.ap
 		return res;
 	}
 
+
+	/**
+	 * The shortcut is valid only when the filter requires the blacklist token type.
+	 * An AND needs one restricting child; an OR needs every child to restrict it.
+	 */
+	private static final org.forgerock.util.query.QueryFilterVisitor<Boolean, Void, CoreTokenField>
+			BLACKLIST_QUERY = new org.forgerock.util.query.QueryFilterVisitor<Boolean, Void, CoreTokenField>() {
+		@Override
+		public Boolean visitAndFilter(Void ignored, List<QueryFilter<CoreTokenField>> filters) {
+			return filters.stream().anyMatch(filter -> filter.accept(this, null));
+		}
+
+		@Override
+		public Boolean visitOrFilter(Void ignored, List<QueryFilter<CoreTokenField>> filters) {
+			return !filters.isEmpty() && filters.stream().allMatch(filter -> filter.accept(this, null));
+		}
+
+		@Override
+		public Boolean visitEqualsFilter(Void ignored, CoreTokenField field, Object value) {
+			return field == CoreTokenField.TOKEN_TYPE
+					&& (TokenType.OAUTH_BLACKLIST.equals(value) || TokenType.OAUTH_BLACKLIST.name().equals(value));
+		}
+
+		@Override
+		public Boolean visitNotFilter(Void ignored, QueryFilter<CoreTokenField> filter) {
+			return false;
+		}
+
+		@Override
+		public Boolean visitBooleanLiteralFilter(Void ignored, boolean value) {
+			return false;
+		}
+
+		@Override
+		public Boolean visitContainsFilter(Void ignored, CoreTokenField field, Object value) {
+			return false;
+		}
+
+		@Override
+		public Boolean visitGreaterThanFilter(Void ignored, CoreTokenField field, Object value) {
+			return false;
+		}
+
+		@Override
+		public Boolean visitGreaterThanOrEqualToFilter(Void ignored, CoreTokenField field, Object value) {
+			return false;
+		}
+
+		@Override
+		public Boolean visitLessThanFilter(Void ignored, CoreTokenField field, Object value) {
+			return false;
+		}
+
+		@Override
+		public Boolean visitLessThanOrEqualToFilter(Void ignored, CoreTokenField field, Object value) {
+			return false;
+		}
+
+		@Override
+		public Boolean visitPresentFilter(Void ignored, CoreTokenField field) {
+			return false;
+		}
+
+		@Override
+		public Boolean visitStartsWithFilter(Void ignored, CoreTokenField field, Object value) {
+			return false;
+		}
+
+		@Override
+		public Boolean visitExtendedMatchFilter(Void ignored, CoreTokenField field, String operator, Object value) {
+			return false;
+		}
+	};
+
     /**
      * Performs a partial query using the provided filter.
      *
      * @param query The non null filter specification.
      * @throws DataLayerException If the operation failed, this exception will capture the reason.
      */
-	@SuppressWarnings("unchecked")
 	@Override
 	public Collection<PartialToken> partialQuery(TokenFilter query) throws DataLayerException {
-		//TokenFilter: Filter: [(coreTokenType eq "OAUTH_BLACKLIST" and coreTokenDate01 ge "java.util.GregorianCalendar[time=1511886009211,areFieldsSet=true,areAllFieldsSet=true,lenient=true,zone=sun.util.calendar.ZoneInfo[id="UTC",offset=0,dstSavings=0,useDaylight=false,transitions=0,lastRule=null],firstDayOfWeek=1,minimalDaysInFirstWeek=1,ERA=1,YEAR=2017,MONTH=10,WEEK_OF_YEAR=48,WEEK_OF_MONTH=5,DAY_OF_MONTH=28,DAY_OF_YEAR=332,DAY_OF_WEEK=3,DAY_OF_WEEK_IN_MONTH=4,AM_PM=1,HOUR=4,HOUR_OF_DAY=16,MINUTE=20,SECOND=9,MILLISECOND=211,ZONE_OFFSET=0,DST_OFFSET=0]" and ! (coreTokenString01 eq "01"))] Attributes: coreTokenExpirationDate,coreTokenId,
-		if (StringUtils.contains(query.toString(), "OAUTH_BLACKLIST"))
-			return Collections.EMPTY_LIST; 
 		final Collection<PartialToken> res = new ArrayList<PartialToken>();
 		try {
+			if (query.getQuery().accept(BLACKLIST_QUERY, null)) {
+				return Collections.emptyList();
+			}
 			final Set<CoreTokenField> requestedCoreTokenFields=query.getReturnFields();
 			final Set<String> requestedAttributes=new TreeSet<String>(String.CASE_INSENSITIVE_ORDER);
 			for (CoreTokenField tokenField : requestedCoreTokenFields) 
