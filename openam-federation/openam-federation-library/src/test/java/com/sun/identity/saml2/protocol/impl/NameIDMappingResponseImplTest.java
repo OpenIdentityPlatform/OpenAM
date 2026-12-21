@@ -43,23 +43,31 @@ public class NameIDMappingResponseImplTest {
 
     @DataProvider
     public Object[][] identifiers() {
+        QName extensions = new QName(PROTOCOL_NAMESPACE, "Extensions");
+        QName status = new QName(PROTOCOL_NAMESPACE, "Status");
+        QName nameID = new QName(ASSERTION_NAMESPACE_URI, "NameID");
+        QName encryptedID = new QName(ASSERTION_NAMESPACE_URI, "EncryptedID");
         return new Object[][]{
-                {false, "NameID"},
-                {true, "EncryptedID"}
+                {false, true, List.of(extensions, status, nameID)},
+                {true, true, List.of(extensions, status, encryptedID)},
+                {true, false, List.of(status, encryptedID)}
         };
     }
 
     @Test(dataProvider = "identifiers")
-    public void writesStatusAfterExtensionsAndBeforeIdentifier(boolean encrypted, String identifier) throws Exception {
+    public void writesStatusBeforeMappedIdentifier(boolean encrypted, boolean withExtensions,
+            List<QName> expectedChildren) throws Exception {
         ProtocolFactory protocol = ProtocolFactory.getInstance();
         AssertionFactory assertions = AssertionFactory.getInstance();
         NameIDMappingResponse response = protocol.createNameIDMappingResponse();
         response.setID("_response");
         response.setVersion(SAML2Constants.VERSION_2_0);
         response.setIssueInstant(new Date());
-        Extensions extensions = protocol.createExtensions();
-        extensions.setAny(List.of("<example:Value xmlns:example='urn:example'/>"));
-        response.setExtensions(extensions);
+        if (withExtensions) {
+            Extensions extensions = protocol.createExtensions();
+            extensions.setAny(List.of("<example:Value xmlns:example='urn:example'/>"));
+            response.setExtensions(extensions);
+        }
         StatusCode code = protocol.createStatusCode();
         code.setValue(SAML2Constants.SUCCESS);
         Status status = protocol.createStatus();
@@ -86,7 +94,6 @@ public class NameIDMappingResponseImplTest {
                 children.add(new QName(child.getNamespaceURI(), child.getLocalName()));
             }
         }
-        assertEquals(children, List.of(new QName(PROTOCOL_NAMESPACE, "Extensions"),
-                new QName(PROTOCOL_NAMESPACE, "Status"), new QName(ASSERTION_NAMESPACE_URI, identifier)));
+        assertEquals(children, expectedChildren);
     }
 }
