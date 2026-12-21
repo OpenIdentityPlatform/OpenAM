@@ -38,6 +38,7 @@ import com.sun.identity.liberty.ws.paos.PAOSRequest;
 import com.sun.identity.saml2.common.SAML2Constants;
 import com.sun.identity.saml2.common.SAML2Exception;
 import com.sun.identity.saml2.common.SAML2Utils;
+import com.sun.identity.saml2.jaxb.metadata.AssertionConsumerServiceElement;
 import com.sun.identity.saml2.jaxb.metadata.IDPSSODescriptorElement;
 import com.sun.identity.saml2.jaxb.metadata.SPSSODescriptorElement;
 import com.sun.identity.saml2.meta.SAML2MetaManager;
@@ -51,6 +52,7 @@ public class SPSSOFederateTest {
     private static final String SP = "urn:example:sp";
     private static final String ACS = "https://sp.example.org/acs?realm=one%26two&lang=en";
     private static final String PLAIN_ACS = "https://sp.example.org/acs?realm=one&lang=en";
+    private static final String UPPER_HOST_ACS = "https://SP.example.org/acs?realm=one&lang=en";
     private static final String LITERAL_ACS = "https://sp.example.org/acs?realm=one&amp;lang=en";
     private static final String DESTINATION = "https://idp.example.org/sso?realm=one&lang=en";
 
@@ -117,6 +119,38 @@ public class SPSSOFederateTest {
         assertThat(resolve(received, ACS)).isEqualTo(ACS);
     }
 
+    @Test(dataProvider = "requestBindings")
+    public void resolvesLegacyAcsWhenOnlyHostCaseDiffers(String binding) throws Exception {
+        AuthnRequest request = createRequest(false, Map.of(), PLAIN_ACS);
+        request.setAssertionConsumerServiceURL(LITERAL_ACS);
+        AuthnRequest received = receive(request, binding);
+
+        assertThat(received.getAssertionConsumerServiceURL()).isEqualTo(LITERAL_ACS);
+        assertThat(received.getProtocolBinding()).isEqualTo(SAML2Constants.HTTP_POST);
+        assertThat(resolve(received, UPPER_HOST_ACS)).isEqualTo(UPPER_HOST_ACS);
+    }
+
+    @Test
+    public void prefersExactLegacyAcsRegardlessOfMetadataOrder() throws Exception {
+        AuthnRequest received = receive(createRequest(false, Map.of(), LITERAL_ACS), SAML2Constants.HTTP_POST);
+
+        assertThat(resolve(received, UPPER_HOST_ACS, PLAIN_ACS)).isEqualTo(PLAIN_ACS);
+        assertThat(resolve(received, PLAIN_ACS, UPPER_HOST_ACS)).isEqualTo(PLAIN_ACS);
+    }
+
+    @Test
+    public void legacyMatchPreservesCaseOutsideTheHost() throws Exception {
+        for (String url : List.of("HTTPS://sp.example.org/acs?realm=one&amp;lang=en",
+                "https://sp.example.org/ACS?realm=one&amp;lang=en",
+                "https://sp.example.org/acs?realm=one&amp;lang=EN",
+                "https://sp.example.org/acs?realm=one&AMP;lang=en")) {
+            AuthnRequest received = receive(createRequest(false, Map.of(), url), SAML2Constants.HTTP_POST);
+
+            SAML2Exception error = expectThrows(SAML2Exception.class, () -> resolve(received, UPPER_HOST_ACS));
+            assertThat(error.getErrorCode()).isEqualTo("invalidAssertionConsumerServiceURL");
+        }
+    }
+
     @Test
     public void usesRegisteredLocationAndBindingWhenProtocolBindingIsOmitted() throws Exception {
         AuthnRequest request = createRequest(false, Map.of(), LITERAL_ACS);
@@ -124,8 +158,10 @@ public class SPSSOFederateTest {
         AuthnRequest received = receive(request, SAML2Constants.HTTP_POST);
         String otherCase = "https://SP.example.org/acs?realm=one&amp;lang=en";
 
-        assertThat(resolve(received, PLAIN_ACS, otherCase)).isEqualTo(otherCase);
-        assertThat(resolve(received, otherCase, LITERAL_ACS)).isEqualTo(LITERAL_ACS);
+        assertThat(resolve(received, postAndArtifact(PLAIN_ACS, otherCase), SAML2Constants.HTTP_ARTIFACT))
+                .isEqualTo(otherCase);
+        assertThat(resolve(received, postAndArtifact(otherCase, LITERAL_ACS), SAML2Constants.HTTP_ARTIFACT))
+                .isEqualTo(LITERAL_ACS);
     }
 
     @Test
@@ -149,14 +185,19 @@ public class SPSSOFederateTest {
     }
 
     private static String resolve(AuthnRequest request, String... locations) throws Exception {
+        return resolve(request, descriptor(SAML2Constants.HTTP_POST, locations), SAML2Constants.HTTP_POST);
+    }
+
+    private static String resolve(AuthnRequest request, SPSSODescriptorElement sp, String expectedBinding)
+            throws Exception {
         SAML2MetaManager manager = mock(SAML2MetaManager.class);
-        when(manager.getSPSSODescriptor("/", SP)).thenReturn(descriptor(SAML2Constants.HTTP_POST, locations));
+        when(manager.getSPSSODescriptor("/", SP)).thenReturn(sp);
         SAML2MetaManager original = IDPSSOUtil.metaManager;
         try {
             IDPSSOUtil.metaManager = manager;
             StringBuffer binding = new StringBuffer();
             String url = IDPSSOUtil.getACSurl(SP, "/", request, null, binding);
-            assertThat(binding.toString()).isEqualTo(SAML2Constants.HTTP_POST);
+            assertThat(binding.toString()).isEqualTo(expectedBinding);
             return url;
         } finally {
             IDPSSOUtil.metaManager = original;
@@ -167,6 +208,13 @@ public class SPSSOFederateTest {
     private static Element parse(String xml) throws Exception {
         InputSource source = new InputSource(new StringReader(xml));
         return XMLUtils.getSafeDocumentBuilder(false).parse(source).getDocumentElement();
+    }
+
+    private static SPSSODescriptorElement postAndArtifact(String post, String artifact) throws Exception {
+        SPSSODescriptorElement sp = descriptor(SAML2Constants.HTTP_POST, post, artifact);
+        AssertionConsumerServiceElement second = (AssertionConsumerServiceElement) sp.getAssertionConsumerService().get(1);
+        second.setBinding(SAML2Constants.HTTP_ARTIFACT);
+        return sp;
     }
 
     private static SPSSODescriptorElement descriptor(String binding, String... locations) throws Exception {

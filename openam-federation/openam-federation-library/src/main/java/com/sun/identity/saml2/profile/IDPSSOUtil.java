@@ -114,6 +114,8 @@ import org.forgerock.openam.utils.StringUtils;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.PrintWriter;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.security.PrivateKey;
 import java.util.LinkedHashSet;
 import java.util.logging.Level;
@@ -124,6 +126,7 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -2965,8 +2968,8 @@ public class IDPSSOUtil {
 
     /**
      * Prefer the exact DOM value, then the existing case-insensitive match.
-     * Older OpenAM SPs escaped the location before XML serialization, so their
-     * request can also match the escaped form of a registered location.
+     * Older OpenAM SPs escaped the location before XML serialization. Prefer
+     * an exact match of that escaped form over one that differs in host case.
      */
     private static AssertionConsumerServiceElement findRegisteredACS(String acsURL, String spEntityID, String realm)
             throws SAML2Exception {
@@ -2974,6 +2977,7 @@ public class IDPSSOUtil {
         boolean mayBeEscaped = acsURL.indexOf('&') >= 0;
         AssertionConsumerServiceElement caseInsensitive = null;
         AssertionConsumerServiceElement legacy = null;
+        AssertionConsumerServiceElement legacyHostMatch = null;
         for (Object endpoint : sp.getAssertionConsumerService()) {
             AssertionConsumerServiceElement acs = (AssertionConsumerServiceElement) endpoint;
             String location = acs.getLocation();
@@ -2983,11 +2987,39 @@ public class IDPSSOUtil {
             if (caseInsensitive == null && acsURL.equalsIgnoreCase(location)) {
                 caseInsensitive = acs;
             }
-            if (mayBeEscaped && legacy == null && acsURL.equals(XMLUtils.escapeSpecialCharacters(location))) {
-                legacy = acs;
+            if (mayBeEscaped && caseInsensitive == null && legacy == null) {
+                String escaped = XMLUtils.escapeSpecialCharacters(location);
+                if (acsURL.equals(escaped)) {
+                    legacy = acs;
+                } else if (legacyHostMatch == null && differsOnlyInHostCase(acsURL, escaped)) {
+                    legacyHostMatch = acs;
+                }
             }
         }
-        return caseInsensitive != null ? caseInsensitive : legacy;
+        if (caseInsensitive != null) {
+            return caseInsensitive;
+        }
+        return legacy != null ? legacy : legacyHostMatch;
+    }
+
+    private static boolean differsOnlyInHostCase(String requested, String escaped) {
+        // Require identical spelling (including the port) except for case, then
+        // check the raw components outside the host to preserve XML entities and percent escapes.
+        if (!requested.equalsIgnoreCase(escaped)) {
+            return false;
+        }
+        try {
+            URI request = new URI(requested);
+            URI registered = new URI(escaped);
+            return registered.getHost() != null && registered.getHost().equalsIgnoreCase(request.getHost())
+                    && Objects.equals(request.getScheme(), registered.getScheme())
+                    && Objects.equals(request.getRawUserInfo(), registered.getRawUserInfo())
+                    && Objects.equals(request.getRawPath(), registered.getRawPath())
+                    && Objects.equals(request.getRawQuery(), registered.getRawQuery())
+                    && Objects.equals(request.getRawFragment(), registered.getRawFragment());
+        } catch (URISyntaxException e) {
+            return false;
+        }
     }
     
     /**
