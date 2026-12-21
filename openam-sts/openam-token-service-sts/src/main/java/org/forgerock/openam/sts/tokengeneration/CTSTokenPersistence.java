@@ -12,6 +12,7 @@
  * information: "Portions Copyrighted [year] [name of copyright owner]".
  *
  * Copyright 2015 ForgeRock AS.
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 
 package org.forgerock.openam.sts.tokengeneration;
@@ -29,8 +30,22 @@ import java.util.List;
  * (performed during token validate), and of removing persisted instances (performed during token cancellation).
  */
 public interface CTSTokenPersistence {
-    CoreTokenField CTS_TOKEN_FIELD_STS_ID = CoreTokenField.TOKEN_ID;
+    CoreTokenField CTS_TOKEN_FIELD_STS_ID = CoreTokenField.STRING_ONE;
     CoreTokenField CTS_TOKEN_FIELD_STS_TOKEN_TYPE = CoreTokenField.STRING_TWO;
+
+    /**
+     * LDAP CTS decodes the literal "-empty-" as an empty string. Double any leading hyphen
+     * on both writes and equality filters so that "-empty-" and "--empty-" stay distinct.
+     */
+    static String encodeStsId(String stsId) {
+        return stsId != null && stsId.startsWith("-") ? "-" + stsId : stsId;
+    }
+
+    /** Undo the escape while preserving a missing issuer on legacy records. */
+    static String decodeStsId(String value) {
+        return value != null && value.startsWith("--") ? value.substring(1) : value;
+    }
+
     /**
      * @param stsId The id of the sts instance persisting the token. Will be used to query for issued tokens later.
      * @param tokenType The type of to-be-persisted token
