@@ -24,17 +24,28 @@ import static org.testng.Assert.expectThrows;
 import java.io.StringReader;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.security.cert.X509Certificate;
+import java.util.Date;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.Callable;
 
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import org.forgerock.openam.saml2.UtilProxySAMLAuthenticator;
+import org.forgerock.openam.utils.AMKeyProvider;
 import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 import org.w3c.dom.Element;
 import org.xml.sax.InputSource;
 
 import com.sun.identity.liberty.ws.paos.PAOSRequest;
+import com.sun.identity.saml2.assertion.Assertion;
+import com.sun.identity.saml2.assertion.AssertionFactory;
+import com.sun.identity.saml2.assertion.Subject;
+import com.sun.identity.saml2.assertion.SubjectConfirmation;
+import com.sun.identity.saml2.assertion.SubjectConfirmationData;
 import com.sun.identity.saml2.common.SAML2Constants;
 import com.sun.identity.saml2.common.SAML2Exception;
 import com.sun.identity.saml2.common.SAML2Utils;
@@ -44,6 +55,8 @@ import com.sun.identity.saml2.jaxb.metadata.SPSSODescriptorElement;
 import com.sun.identity.saml2.meta.SAML2MetaManager;
 import com.sun.identity.saml2.meta.SAML2MetaUtils;
 import com.sun.identity.saml2.protocol.AuthnRequest;
+import com.sun.identity.saml2.protocol.ProtocolFactory;
+import com.sun.identity.saml2.protocol.Response;
 import com.sun.identity.shared.encode.URLEncDec;
 import com.sun.identity.shared.xml.XMLUtils;
 
@@ -130,6 +143,67 @@ public class SPSSOFederateTest {
         assertThat(resolve(received, UPPER_HOST_ACS)).isEqualTo(UPPER_HOST_ACS);
     }
 
+    @DataProvider
+    public Object[][] recipientRequests() {
+        return new Object[][] {
+                {SAML2Constants.HTTP_POST, false},
+                {SAML2Constants.HTTP_REDIRECT, false},
+                {SAML2Constants.HTTP_POST, true},
+                {SAML2Constants.HTTP_REDIRECT, true}
+        };
+    }
+
+    @Test(dataProvider = "recipientRequests")
+    public void hostedSpAcceptsSignedRecipientWhenOnlyHostCaseDiffers(String binding, boolean legacy) throws Exception {
+        AuthnRequest request = createRequest(false, Map.of(), PLAIN_ACS);
+        if (legacy) {
+            request.setAssertionConsumerServiceURL(LITERAL_ACS);
+        }
+        AuthnRequest received = receive(request, binding);
+        String destination = resolve(received, UPPER_HOST_ACS);
+        assertThat(destination).isEqualTo(UPPER_HOST_ACS);
+
+        SPSSODescriptorElement hosted = descriptor(SAML2Constants.HTTP_POST, PLAIN_ACS);
+        AMKeyProvider keys = new AMKeyProvider();
+        X509Certificate certificate = keys.getX509Certificate("defaultkey");
+        Response response = readSignedPostResponse(received, destination, keys, certificate, hosted);
+        assertThat(response.getDestination()).isEqualTo(UPPER_HOST_ACS);
+        Assertion assertion = (Assertion) response.getAssertion().get(0);
+        assertThat(assertion.isSignatureValid(Set.of(certificate))).isTrue();
+        SubjectConfirmation confirmation = (SubjectConfirmation) assertion.getSubject().getSubjectConfirmation().get(0);
+        SubjectConfirmationData data = confirmation.getSubjectConfirmationData();
+        assertThat(data.getInResponseTo()).isEqualTo(request.getID());
+        SAML2Utils.validateRecipient(hosted, assertion.getID(), data);
+        assertThat(data.getRecipient()).isEqualTo(PLAIN_ACS);
+    }
+
+    @DataProvider
+    public Object[][] recipientLocations() {
+        return new Object[][] {
+                {"https://sp.example.org/acs", "https://SP.example.org/acs", "https://sp.example.org/acs"},
+                {LITERAL_ACS, "https://SP.example.org/acs?realm=one&amp;lang=en", LITERAL_ACS},
+                {"https://sp.example.org/ACS?realm=one&lang=en", UPPER_HOST_ACS, UPPER_HOST_ACS},
+                {"https://sp.example.org/acs?realm=one&lang=EN", UPPER_HOST_ACS, UPPER_HOST_ACS}
+        };
+    }
+
+    @Test(dataProvider = "recipientLocations")
+    public void recipientPreservesOnlyHostnameCaseDifferences(String requested, String registered, String expected)
+            throws Exception {
+        AuthnRequest received = receive(createRequest(false, Map.of(), requested), SAML2Constants.HTTP_POST);
+        SubjectConfirmation sc = IDPSSOUtil.getSubjectConfirmation(received, resolve(received, registered), 300);
+        Element data = parse(sc.getSubjectConfirmationData().toXMLString(true, true));
+        assertThat(data.getAttribute("Recipient")).isEqualTo(expected);
+    }
+
+    @Test
+    public void unsolicitedConfirmationUsesRegisteredAcsWithoutRequestId() throws Exception {
+        SubjectConfirmation sc = IDPSSOUtil.getSubjectConfirmation(null, UPPER_HOST_ACS, 300);
+        Element data = parse(sc.getSubjectConfirmationData().toXMLString(true, true));
+        assertThat(data.getAttribute("Recipient")).isEqualTo(UPPER_HOST_ACS);
+        assertThat(data.hasAttribute("InResponseTo")).isFalse();
+    }
+
     @Test
     public void prefersExactLegacyAcsRegardlessOfMetadataOrder() throws Exception {
         AuthnRequest received = receive(createRequest(false, Map.of(), LITERAL_ACS), SAML2Constants.HTTP_POST);
@@ -170,6 +244,37 @@ public class SPSSOFederateTest {
 
         SAML2Exception error = expectThrows(SAML2Exception.class, () -> resolve(received, ACS));
         assertThat(error.getErrorCode()).isEqualTo("invalidAssertionConsumerServiceURL");
+    }
+
+    private static Response readSignedPostResponse(AuthnRequest request, String destination, AMKeyProvider keys,
+            X509Certificate certificate, SPSSODescriptorElement hosted) throws Exception {
+        AssertionFactory factory = AssertionFactory.getInstance();
+        Subject subject = factory.createSubject();
+        subject.setSubjectConfirmation(List.of(IDPSSOUtil.getSubjectConfirmation(request, destination, 300)));
+        Assertion assertion = factory.createAssertion();
+        assertion.setID(SAML2Utils.generateID());
+        assertion.setVersion(SAML2Constants.VERSION_2_0);
+        assertion.setIssueInstant(new Date());
+        assertion.setIssuer(SAML2Utils.createIssuer("urn:example:idp"));
+        assertion.setSubject(subject);
+        assertion.sign(keys.getPrivateKey("defaultkey"), certificate);
+
+        Response response = ProtocolFactory.getInstance().createResponse();
+        response.setID(SAML2Utils.generateID());
+        response.setVersion(SAML2Constants.VERSION_2_0);
+        response.setIssueInstant(new Date());
+        response.setIssuer(assertion.getIssuer());
+        response.setInResponseTo(request.getID());
+        response.setDestination(XMLUtils.escapeSpecialCharacters(destination));
+        response.setStatus(SAML2Utils.generateStatus(SAML2Constants.SUCCESS, null));
+        response.setAssertion(List.of(assertion));
+
+        HttpServletRequest post = mock(HttpServletRequest.class);
+        when(post.getMethod()).thenReturn("POST");
+        when(post.getParameter(SAML2Constants.SAML_RESPONSE))
+                .thenReturn(SAML2Utils.encodeForPOST(response.toXMLString(true, true)));
+        return withHostedSp(hosted, () -> SPACSUtils.getResponse(post, mock(HttpServletResponse.class), "/", SP,
+                SAML2Utils.getSAML2MetaManager()).getResponse());
     }
 
     private static AuthnRequest receive(AuthnRequest request, String binding) throws Exception {
@@ -237,8 +342,14 @@ public class SPSSOFederateTest {
     private static AuthnRequest createRequest(boolean ecp, Map<String, List<String>> params, String location)
             throws Exception {
         SPSSODescriptorElement sp = descriptor(ecp ? SAML2Constants.PAOS : SAML2Constants.HTTP_POST, location);
+        return withHostedSp(sp, () -> SPSSOFederate.createAuthnRequest(null, null, "/", SP,
+                ecp ? null : "urn:example:idp", params,
+                Map.of(SAML2Constants.INCLUDE_REQUESTED_AUTHN_CONTEXT, List.of("false")), List.of(),
+                sp, ecp ? null : mock(IDPSSODescriptorElement.class), ecp ? null : DESTINATION, ecp));
+    }
 
-        // The binding check looks up the hosted SP independently of the descriptor passed to the builder.
+    // Both the request builder and the POST reader check bindings in the hosted SP's metadata.
+    private static <T> T withHostedSp(SPSSODescriptorElement sp, Callable<T> action) throws Exception {
         SAML2MetaManager manager = mock(SAML2MetaManager.class);
         when(manager.getSPSSODescriptor("/", SP)).thenReturn(sp);
         Field field = SAML2Utils.class.getDeclaredField("saml2MetaManager");
@@ -246,9 +357,7 @@ public class SPSSOFederateTest {
         Object original = field.get(null);
         try {
             field.set(null, manager);
-            return SPSSOFederate.createAuthnRequest(null, null, "/", SP, ecp ? null : "urn:example:idp",
-                    params, Map.of(SAML2Constants.INCLUDE_REQUESTED_AUTHN_CONTEXT, List.of("false")), List.of(),
-                    sp, ecp ? null : mock(IDPSSODescriptorElement.class), ecp ? null : DESTINATION, ecp);
+            return action.call();
         } finally {
             field.set(null, original);
         }

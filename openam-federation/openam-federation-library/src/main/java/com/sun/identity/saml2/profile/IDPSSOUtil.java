@@ -1643,12 +1643,7 @@ public class IDPSSOUtil {
                     userName);
         }
 
-        String inResponseTo = null;
-        if (authnReq != null) {
-            inResponseTo = authnReq.getID();
-        }
-        SubjectConfirmation sc = getSubjectConfirmation(
-                inResponseTo, acsURL, effectiveTime);
+        SubjectConfirmation sc = getSubjectConfirmation(authnReq, acsURL, effectiveTime);
         if (sc == null) {
             SAML2Utils.debug.error(classMethod +
                     "Unable to get subject confirmation");
@@ -1667,14 +1662,14 @@ public class IDPSSOUtil {
     /**
      * Returns a <code>SAML SubjectConfirmation</code> object
      *
-     * @param inResponseTo  the request id of the <code>AuthnRequest</code>
+     * @param authnReq      the SP's request, or null for unsolicited SSO
      * @param acsURL        the <code>ACS</code> service <code>url</code>
      * @param effectiveTime the effective time of the assertion
      * @return the <code>SAML SubjectConfirmation</code> object
      * @throws SAML2Exception if the operation is not successful
      */
-    private static SubjectConfirmation getSubjectConfirmation(
-            String inResponseTo, String acsURL, int effectiveTime)
+    static SubjectConfirmation getSubjectConfirmation(
+            AuthnRequest authnReq, String acsURL, int effectiveTime)
             throws SAML2Exception {
 
         SubjectConfirmation sc = AssertionFactory.getInstance().
@@ -1685,10 +1680,10 @@ public class IDPSSOUtil {
         SubjectConfirmationData scd = AssertionFactory.getInstance().
                 createSubjectConfirmationData();
 
-        scd.setRecipient(XMLUtils.escapeSpecialCharacters(acsURL));
-
-        if (inResponseTo != null) {
-            scd.setInResponseTo(inResponseTo);
+        String requested = authnReq == null ? null : authnReq.getAssertionConsumerServiceURL();
+        scd.setRecipient(escapedRecipient(requested, acsURL));
+        if (authnReq != null) {
+            scd.setInResponseTo(authnReq.getID());
         }
 
         Date date = newDate();
@@ -1697,6 +1692,20 @@ public class IDPSSOUtil {
         sc.setSubjectConfirmationData(scd);
 
         return sc;
+    }
+
+    // The SP compares Recipient exactly with its own ACS. Keep its hostname case
+    // only when every other component matches the selected metadata location.
+    private static String escapedRecipient(String requested, String location) {
+        String escaped = XMLUtils.escapeSpecialCharacters(location);
+        if (requested == null || requested.equals(location)) {
+            return escaped;
+        }
+        if (differsOnlyInHostCase(requested, location)) {
+            return XMLUtils.escapeSpecialCharacters(requested);
+        }
+        // Older SPs already escaped the URL once before request serialization.
+        return differsOnlyInHostCase(requested, escaped) ? requested : escaped;
     }
 
 
@@ -3002,15 +3011,15 @@ public class IDPSSOUtil {
         return legacy != null ? legacy : legacyHostMatch;
     }
 
-    private static boolean differsOnlyInHostCase(String requested, String escaped) {
+    private static boolean differsOnlyInHostCase(String requested, String location) {
         // Require identical spelling (including the port) except for case, then
         // check the raw components outside the host to preserve XML entities and percent escapes.
-        if (!requested.equalsIgnoreCase(escaped)) {
+        if (!requested.equalsIgnoreCase(location)) {
             return false;
         }
         try {
             URI request = new URI(requested);
-            URI registered = new URI(escaped);
+            URI registered = new URI(location);
             return registered.getHost() != null && registered.getHost().equalsIgnoreCase(request.getHost())
                     && Objects.equals(request.getScheme(), registered.getScheme())
                     && Objects.equals(request.getRawUserInfo(), registered.getRawUserInfo())
