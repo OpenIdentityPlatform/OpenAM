@@ -130,7 +130,7 @@ public class CTSTokenPersistenceImpl implements CTSTokenPersistence {
         ctsToken.setAttribute(CoreTokenField.USER_ID, subjectId);
         ctsToken.setAttribute(CoreTokenField.EXPIRY_DATE,
                 timeOf(issueInstantMillis + (tokenLifetimeSeconds * 1000)));
-        ctsToken.setAttribute(CTS_TOKEN_FIELD_STS_ID, stsId);
+        ctsToken.setAttribute(CTS_TOKEN_FIELD_STS_ID, CTSTokenPersistence.encodeStsId(stsId));
         ctsToken.setAttribute(CTS_TOKEN_FIELD_STS_TOKEN_TYPE, tokenType.name());
         if (jti!=null) {
         	ctsToken.setAttribute(CoreTokenField.STRING_FIFTEEN, jti);
@@ -171,7 +171,7 @@ public class CTSTokenPersistenceImpl implements CTSTokenPersistence {
             final String tokenType = partialToken.getValue(CTS_TOKEN_FIELD_STS_TOKEN_TYPE);
             // Tokens persisted before the instance ID was restored have no issuer attribute.
             final String stsId = partialToken.getFields().contains(CTS_TOKEN_FIELD_STS_ID)
-                    ? partialToken.getValue(CTS_TOKEN_FIELD_STS_ID) : null;
+                    ? CTSTokenPersistence.decodeStsId(partialToken.getValue(CTS_TOKEN_FIELD_STS_ID)) : null;
             final String tokenId = partialToken.getValue(CoreTokenField.TOKEN_ID);
             return STSIssuedTokenState.builder()
                     .tokenId(tokenId)

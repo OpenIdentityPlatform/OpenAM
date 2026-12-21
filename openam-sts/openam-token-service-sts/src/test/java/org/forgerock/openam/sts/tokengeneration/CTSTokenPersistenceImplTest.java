@@ -23,7 +23,6 @@ import static org.testng.Assert.*;
 
 import java.util.ArrayList;
 import java.util.Calendar;
-import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -34,24 +33,36 @@ import org.forgerock.json.resource.Requests;
 import org.forgerock.openam.cts.CTSPersistentStore;
 import org.forgerock.openam.cts.api.filter.TokenFilter;
 import org.forgerock.openam.cts.api.tokens.Token;
+import org.forgerock.openam.cts.utils.LDAPDataConversion;
+import org.forgerock.openam.cts.utils.LdapTokenAttributeConversion;
 import org.forgerock.openam.sm.datalayer.api.query.PartialToken;
+import org.forgerock.openam.sm.datalayer.impl.ldap.EntryPartialTokenConverter;
+import org.forgerock.openam.sm.datalayer.impl.ldap.LdapDataLayerConfiguration;
+import org.forgerock.openam.sm.datalayer.impl.ldap.LdapQueryFilterVisitor;
 import org.forgerock.openam.sts.TokenType;
 import org.forgerock.openam.sts.tokengeneration.service.TokenGenerationService;
-import org.forgerock.openam.tokens.CoreTokenField;
-import org.forgerock.util.query.BaseQueryFilterVisitor;
-import org.forgerock.util.query.QueryFilter;
+import org.forgerock.opendj.ldap.AttributeFilter;
+import org.forgerock.opendj.ldap.ConditionResult;
+import org.forgerock.opendj.ldap.DN;
+import org.forgerock.opendj.ldap.Entry;
+import org.forgerock.opendj.ldap.Filter;
 import org.slf4j.LoggerFactory;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
 public class CTSTokenPersistenceImplTest {
     private final List<Token> tokens = new ArrayList<>();
+    private final LDAPDataConversion data = new LDAPDataConversion();
+    private LdapTokenAttributeConversion conversion;
     private CTSTokenPersistence persistence;
     private TokenGenerationService service;
 
     @BeforeMethod
     public void setUp() throws Exception {
         tokens.clear();
+        LdapDataLayerConfiguration config = mock(LdapDataLayerConfiguration.class);
+        when(config.getTokenStoreRootSuffix()).thenReturn(DN.valueOf("ou=cts,dc=example,dc=com"));
+        conversion = new LdapTokenAttributeConversion(data, config);
         CTSPersistentStore store = mock(CTSPersistentStore.class);
         doAnswer(invocation -> {
             tokens.add(invocation.getArgument(0));
@@ -82,6 +93,16 @@ public class CTSTokenPersistenceImplTest {
         persistence.persistToken("alpha", TokenType.SAML2, "three", "other", null, 1000L, 60L);
         assertEquals(query("/sts_id eq 'alpha' and /token_principal eq 'other'"), Map.of("id-three", "alpha"));
         assertTrue(query("/sts_id eq 'beta' and /token_principal eq 'other'").isEmpty());
+    }
+
+    @Test
+    public void preservesLiteralLdapEmptyMarkerAndDistinctEscapedIssuer() throws Exception {
+        persistence.persistToken("-empty-", TokenType.OPENIDCONNECT, "three", "other", null, 1000L, 60L);
+        persistence.persistToken("--empty-", TokenType.OPENIDCONNECT, "four", "other", null, 1000L, 60L);
+
+        assertEquals(query("/sts_id eq '-empty-'"), Map.of("id-three", "-empty-"));
+        assertEquals(query("/sts_id eq '--empty-'"), Map.of("id-four", "--empty-"));
+        assertEquals(query("/token_principal eq 'other'"), Map.of("id-three", "-empty-", "id-four", "--empty-"));
     }
 
     @Test
@@ -118,34 +139,19 @@ public class CTSTokenPersistenceImplTest {
         return issuers;
     }
 
-    // Apply the actual CTS predicate and only return the attributes requested by the service.
+    // Exercise the LDAP marker conversion and project only the requested fields, as a CTS search would.
     private List<PartialToken> select(TokenFilter filter) {
+        Filter predicate = filter.getQuery().accept(new LdapQueryFilterVisitor(data), null);
+        String[] fields = filter.getReturnFields().stream().map(Object::toString).toArray(String[]::new);
+        AttributeFilter projection = new AttributeFilter(fields);
+        EntryPartialTokenConverter converter = new EntryPartialTokenConverter(conversion);
         List<PartialToken> results = new ArrayList<>();
         for (Token token : tokens) {
-            if (filter.getQuery().accept(MATCHES, token)) {
-                Map<CoreTokenField, Object> attributes = new EnumMap<>(CoreTokenField.class);
-                for (CoreTokenField field : filter.getReturnFields()) {
-                    Object value = token.getAttribute(field);
-                    if (value != null) {
-                        attributes.put(field, value);
-                    }
-                }
-                results.add(new PartialToken(attributes));
+            Entry entry = conversion.getEntry(token);
+            if (predicate.matches(entry) == ConditionResult.TRUE) {
+                results.add(converter.convert(projection.filteredCopyOf(entry), fields));
             }
         }
         return results;
     }
-
-    private static final BaseQueryFilterVisitor<Boolean, Token, CoreTokenField> MATCHES =
-            new BaseQueryFilterVisitor<Boolean, Token, CoreTokenField>() {
-                @Override
-                public Boolean visitEqualsFilter(Token token, CoreTokenField field, Object value) {
-                    return value.equals(token.getAttribute(field));
-                }
-
-                @Override
-                public Boolean visitAndFilter(Token token, List<QueryFilter<CoreTokenField>> filters) {
-                    return filters.stream().allMatch(filter -> filter.accept(this, token));
-                }
-            };
 }

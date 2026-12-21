@@ -12,7 +12,7 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  * Copyright 2019 Open Identity Platform Community.
- * Portions copyright 2025 3A Systems LLC.
+ * Portions Copyright 2025-2026 3A Systems, LLC.
  */
 
 package org.openidentityplatform.openam.cassandra;
@@ -26,6 +26,7 @@ import jakarta.inject.Inject;
 
 import org.apache.commons.lang3.StringUtils;
 import org.forgerock.guice.core.InjectorHolder;
+import org.forgerock.openam.tokens.CoreTokenField;
 
 import com.datastax.oss.driver.api.core.CqlIdentifier;
 import com.datastax.oss.driver.api.querybuilder.relation.Relation;
@@ -35,6 +36,7 @@ import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.*;
 
 public class Filter {
 	final DataLayerConfiguration dataLayerConfiguration;
+	private boolean hasUserIdEquality;
 
 	
 	@Inject
@@ -51,7 +53,11 @@ public class Filter {
 	public Map<String,Object> field2value= new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
 	public List<Relation> clauses= new ArrayList<>();
 	public String getTable() {
-		if (field2value.size()==1) { //use index only one field
+		// The user view contains all token columns and partitions by user ID. Prefer the base key if supplied.
+		if (hasUserIdEquality && !field2value.containsKey(CoreTokenField.TOKEN_ID.toString())) {
+			return CoreTokenField.USER_ID.toString();
+		}
+		if (field2value.size()==1) {
 			for (String field : field2value.keySet()) {
 				if (!StringUtils.equalsIgnoreCase("coreTokenId", field) && !StringUtils.equalsIgnoreCase("coreTokenString13", field)) {
 					return field;
@@ -62,7 +68,8 @@ public class Filter {
 	}
 	
 	public Boolean allowFilter() {
-		return StringUtils.equalsIgnoreCase(getTable(), dataLayerConfiguration.getTableName());
+		// Additional predicates such as token type filter non-key columns within the user partition.
+		return field2value.size() > 1 || StringUtils.equalsIgnoreCase(getTable(), dataLayerConfiguration.getTableName());
 	}
 	
 	public static Filter and(List<Filter> filters) {
@@ -70,6 +77,7 @@ public class Filter {
 		for (Filter filter : filters) {
 			res.clauses.addAll(filter.clauses);
 			res.field2value.putAll(filter.field2value);
+			res.hasUserIdEquality |= filter.hasUserIdEquality;
 		}
 		return res;
 	}
@@ -77,6 +85,7 @@ public class Filter {
 	public static Filter equality(String name, Object value) {
 		final Filter res=InjectorHolder.getInstance(Filter.class); 
 		res.field2value.put(name, value);
+		res.hasUserIdEquality = CoreTokenField.USER_ID.toString().equalsIgnoreCase(name);
 		res.clauses.add(new DefaultColumnRelationBuilder(CqlIdentifier.fromCql(name)).build("=", bindMarker(name))); 
 		return res; 
 	}

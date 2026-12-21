@@ -12,7 +12,7 @@
  * information: "Portions Copyrighted [year] [name of copyright owner]".
  *
  * Copyright 2014-2015 ForgeRock AS.
- * Copyright 2019 3A Systems, LLC
+ * Copyright 2019-2026 3A Systems, LLC.
  */
 
 package org.forgerock.openam.sts.tokengeneration.service;
@@ -454,7 +454,9 @@ public class TokenGenerationService implements CollectionResourceProvider {
             public QueryFilter<CoreTokenField> visitEqualsFilter(Void aVoid, JsonPointer field, Object valueAssertion) {
                 final String fieldString = field.toString().substring(1);
                 if (STSIssuedTokenState.STS_ID_QUERY_ATTRIBUTE.equals(fieldString)) {
-                    return QueryFilter.equalTo(CTSTokenPersistence.CTS_TOKEN_FIELD_STS_ID, valueAssertion);
+                    Object issuer = valueAssertion instanceof String
+                            ? CTSTokenPersistence.encodeStsId((String) valueAssertion) : valueAssertion;
+                    return QueryFilter.equalTo(CTSTokenPersistence.CTS_TOKEN_FIELD_STS_ID, issuer);
                 } else if (STSIssuedTokenState.STS_TOKEN_PRINCIPAL_QUERY_ATTRIBUTE.equals(fieldString)) {
                     return QueryFilter.equalTo(CoreTokenField.USER_ID, valueAssertion);
                 } else {
