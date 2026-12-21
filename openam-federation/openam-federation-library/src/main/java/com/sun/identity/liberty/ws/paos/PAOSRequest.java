@@ -24,7 +24,7 @@
  *
  * $Id: PAOSRequest.java,v 1.3 2008/06/25 05:47:20 qcheng Exp $
  *
- * Portions Copyrighted 2026 3A Systems, LLC
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 
 
@@ -238,7 +238,7 @@ public class PAOSRequest {
                .append("\"");
         }
         xml.append(" ").append(PAOSConstants.RESPONSE_CONSUMER_URL)
-           .append("=\"").append(responseConsumerURL).append("\"")
+           .append("=\"").append(XMLUtils.escapeSpecialCharacters(responseConsumerURL)).append("\"")
            .append(" ").append(PAOSConstants.SERVICE).append("=\"")
            .append(service).append("\"");
         if (messageID != null) {
