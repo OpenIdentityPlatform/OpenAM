@@ -105,6 +105,23 @@ public class TokenStorageAdapterTest {
 	}
 
 	@Test
+	public void partialQuerySkipsDisjunctionOfBlacklistQueries() throws Exception {
+		TokenStorageAdapter adapter = spy(new TokenStorageAdapter(null, null));
+		TokenFilter filter = new TokenFilterBuilder().returnAttribute(CoreTokenField.TOKEN_ID)
+				.withQuery(QueryFilter.or(
+						QueryFilter.and(
+								QueryFilter.equalTo(CoreTokenField.TOKEN_TYPE, TokenType.OAUTH_BLACKLIST),
+								QueryFilter.equalTo(CoreTokenField.STRING_ONE, "01")),
+						QueryFilter.and(
+								QueryFilter.equalTo(CoreTokenField.TOKEN_TYPE, TokenType.OAUTH_BLACKLIST),
+								QueryFilter.equalTo(CoreTokenField.STRING_ONE, "02"))))
+				.build();
+
+		assertTrue(adapter.partialQuery(filter).isEmpty());
+		verify(adapter, never()).getPreparedStatement(any(SimpleStatement.class));
+	}
+
+	@Test
 	public void partialQueryDoesNotSilentlySkipMixedTokenTypeDisjunction() throws Exception {
 		TokenStorageAdapter adapter = new TokenStorageAdapter(null, null);
 		TokenFilter filter = new TokenFilterBuilder().returnAttribute(CoreTokenField.TOKEN_ID)
