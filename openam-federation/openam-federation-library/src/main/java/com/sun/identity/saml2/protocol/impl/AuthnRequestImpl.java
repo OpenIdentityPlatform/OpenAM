@@ -24,7 +24,7 @@
  *
  * $Id: AuthnRequestImpl.java,v 1.8 2009/06/09 20:28:32 exu Exp $
  *
- * Portions Copyrighted 2026 3A Systems, LLC
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 
 
@@ -738,8 +738,7 @@ public class AuthnRequestImpl extends RequestAbstractImpl
 	    validateAssertionConsumerServiceIndex(assertionConsumerSvcIndex);
 	}
         
-        assertionConsumerServiceURL=XMLUtils.unescapeSpecialCharacters(
-            element.getAttribute(SAML2Constants.ASSERTION_CONSUMER_SVC_URL));
+        assertionConsumerServiceURL = element.getAttribute(SAML2Constants.ASSERTION_CONSUMER_SVC_URL);
 
         index = element.getAttribute(SAML2Constants.ATTR_CONSUMING_SVC_INDEX);
 	if ( (index != null) && (index.length() > 0)) {

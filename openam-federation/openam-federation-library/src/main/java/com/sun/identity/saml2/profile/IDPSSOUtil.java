@@ -26,7 +26,7 @@
  *
  * Portions Copyrighted 2010-2016 ForgeRock AS.
  * Portions Copyrighted 2013 Nomura Research Institute, Ltd
- * Portions Copyrighted 2025-2026 3A Systems LLC.
+ * Portions Copyright 2025-2026 3A Systems, LLC.
  * Portions Copyrighted 2025 OSSTech Corporation
  */
 
@@ -1824,13 +1824,14 @@ public class IDPSSOUtil {
             }
             binding = returnedBinding.toString();
         } else {
-            if (isACSurlValidInMetadataSP(acsURL, spEntityID, realm)) {
-                if (binding == null || binding.isEmpty()) {
-                    binding = getBindingForAcsUrl(spEntityID, realm, acsURL);
-                }
-            } else {
+            AssertionConsumerServiceElement acs = findRegisteredACS(acsURL, spEntityID, realm);
+            if (acs == null) {
                 String[] args = {acsURL, spEntityID};
                 throw new SAML2Exception("libSAML2", "invalidAssertionConsumerServiceURL", args);
+            }
+            acsURL = acs.getLocation();
+            if (binding == null || binding.isEmpty()) {
+                binding = acs.getBinding();
             }
         }
         rBinding.append(binding);
@@ -2963,39 +2964,30 @@ public class IDPSSOUtil {
     }
 
     /**
-     * Validates if the Assertion Consumer Service URL acsURL exists in the
-     * metadata of the Service Provider spEntityID
-     *
-     * @param acsURL     the assertion consumer service <code>URL</code>
-     * @param spEntityID the entity id of the service provider
-     * @param realm      the realm name of the identity provider
-     * @return true if the assertion consumer service URL was found
-     *         false otherwise
+     * Prefer the exact DOM value, then the existing case-insensitive match.
+     * Older OpenAM SPs escaped the location before XML serialization, so their
+     * request can also match the escaped form of a registered location.
      */
-    private static boolean isACSurlValidInMetadataSP(String acsURL,
-                                                     String spEntityID, String realm)
+    private static AssertionConsumerServiceElement findRegisteredACS(String acsURL, String spEntityID, String realm)
             throws SAML2Exception {
-
-        boolean isValidACSurl = false;
-        String classMethod = "IDPSSOUtil.isACSurlValidInMetadataSP: ";
-        SPSSODescriptorElement spSSODescriptorElement = getSPSSODescriptor(
-                realm, spEntityID, classMethod);
-
-        List acsList = spSSODescriptorElement.getAssertionConsumerService();
-        AssertionConsumerServiceElement acs = null;
-
-        for (int i = 0; i < acsList.size(); i++) {
-            acs = (AssertionConsumerServiceElement) acsList.get(i);
-            String acsInMeta = acs.getLocation();
-            if (acsInMeta.equalsIgnoreCase(acsURL)) {
-                isValidACSurl = true;
-                SAML2Utils.debug.message(classMethod + " acsURL=" + acsURL +
-                        "Found in the metadata");
-                break;
+        SPSSODescriptorElement sp = getSPSSODescriptor(realm, spEntityID, "IDPSSOUtil.findRegisteredACS: ");
+        boolean mayBeEscaped = acsURL.indexOf('&') >= 0;
+        AssertionConsumerServiceElement caseInsensitive = null;
+        AssertionConsumerServiceElement legacy = null;
+        for (Object endpoint : sp.getAssertionConsumerService()) {
+            AssertionConsumerServiceElement acs = (AssertionConsumerServiceElement) endpoint;
+            String location = acs.getLocation();
+            if (acsURL.equals(location)) {
+                return acs;
+            }
+            if (caseInsensitive == null && acsURL.equalsIgnoreCase(location)) {
+                caseInsensitive = acs;
+            }
+            if (mayBeEscaped && legacy == null && acsURL.equals(XMLUtils.escapeSpecialCharacters(location))) {
+                legacy = acs;
             }
         }
-
-        return isValidACSurl;
+        return caseInsensitive != null ? caseInsensitive : legacy;
     }
     
     /**
