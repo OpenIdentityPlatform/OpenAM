@@ -25,6 +25,7 @@
  * $Id: AMNamingAttrManager.java,v 1.6 2009/01/28 05:34:47 ww203982 Exp $
  *
  * Portions Copyright 2015 ForgeRock AS.
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 
 package com.iplanet.am.sdk;
@@ -34,7 +35,7 @@ import java.util.Map;
 
 import com.iplanet.am.sdk.common.IDirectoryServices;
 import com.sun.identity.shared.debug.Debug;
-import org.forgerock.opendj.ldap.DN;
+import org.forgerock.openam.ldap.LDAPUtils;
 
 /**
  * A class to manage the naming attribute related information. This class stores
@@ -58,8 +59,7 @@ public class AMNamingAttrManager {
      * creation template. If not found, a default value will be used
      */
     public static String getNamingAttr(int objectType, String orgDN) {
-        String cacheKey = (new Integer(objectType)).toString() + ":"
-                + DN.valueOf(orgDN).toString().toLowerCase();
+        String cacheKey = objectType + ":" + (orgDN == null ? "" : LDAPUtils.formatToRFC(orgDN));
         if (namingAttrMap.containsKey(cacheKey)) {
             return ((String) namingAttrMap.get(cacheKey));
         } else {

@@ -25,6 +25,7 @@
  * $Id: AMSearchFilterManager.java,v 1.7 2009/01/28 05:34:47 ww203982 Exp $
  *
  * Portions Copyrighted 2011-2015 ForgeRock AS.
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 
 package com.iplanet.am.sdk;
@@ -110,7 +111,7 @@ public class AMSearchFilterManager {
     public static String getSearchFilter(int objectType, String orgDN,
             String searchTemplateName, boolean ignoreComplianceFilter) {
         String filter;
-        String organizationDN = DN.valueOf(orgDN).toString();
+        String organizationDN = orgDN == null ? "" : DN.valueOf(orgDN).toString();
         // Already in RFC
         String rootSuffixDN = AMStoreConnection.getAMSdkBaseDN(); 
         if (orgDN != null && organizationDN.equals(rootSuffixDN)) {

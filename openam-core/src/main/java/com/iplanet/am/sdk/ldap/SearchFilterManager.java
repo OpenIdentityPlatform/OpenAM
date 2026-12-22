@@ -25,6 +25,7 @@
  * $Id: SearchFilterManager.java,v 1.6 2009/01/28 05:34:48 ww203982 Exp $
  *
  * Portions Copyrighted 2011-2015 ForgeRock AS.
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 
 package com.iplanet.am.sdk.ldap;
@@ -248,7 +249,7 @@ public class SearchFilterManager {
     public static String getSearchFilter(int objectType, String orgDN,
             String searchTemplateName, boolean ignoreComplianceFilter) {
         String filter;
-        String organizationDN = DN.valueOf(orgDN).toString();
+        String organizationDN = orgDN == null ? "" : DN.valueOf(orgDN).toString();
 
         if (orgDN != null && organizationDN.equals(ROOT_SUFFIX_DN)) {
             orgDN = null;

@@ -24,6 +24,7 @@
  *
  * $Id: AMSearchControl.java,v 1.4 2008/06/25 05:41:22 qcheng Exp $
  *
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 
 package com.iplanet.am.sdk;
@@ -46,9 +47,6 @@ public class AMSearchControl {
     private SearchControl searchControl;
 
     private Set returnAttributes = null;
-
-    // Disabled by default
-    private static boolean getAllAttributesEnabled = false;
 
     /**
      * Creates the <code>AMSearchControl</code> object
@@ -121,9 +119,7 @@ public class AMSearchControl {
      * 
      */
     public void setAllReturnAttributes(boolean getAllAttributes) {
-        SearchControl sc = getSearchControl();
-        sc.setAllReturnAttributes(getAllAttributes);
-        getAllAttributesEnabled = getAllAttributes;
+        getSearchControl().setAllReturnAttributes(getAllAttributes);
     }
 
     /**
@@ -132,7 +128,7 @@ public class AMSearchControl {
      * @return true if the option for getting all attributes has been enabled.
      */
     public boolean isGetAllReturnAttributesEnabled() {
-        return getAllAttributesEnabled;
+        return getSearchControl().isGetAllReturnAttributesEnabled();
     }
 
     /**

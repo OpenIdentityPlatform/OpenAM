@@ -25,6 +25,7 @@
  * $Id: SearchControl.java,v 1.5 2009/01/28 05:34:51 ww203982 Exp $
  *
  * Portions Copyright 2015 ForgeRock AS.
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 
 package com.iplanet.ums;
@@ -61,7 +62,7 @@ public class SearchControl implements java.io.Serializable {
     static final int DEFAULT_TIMEOUT = 0;
 
     // Disabled by default
-    private static boolean getAllAttributesEnabled = false;
+    private boolean getAllAttributesEnabled = false;
 
     /**
      * Search scope for one level. You use this search scope in getting
