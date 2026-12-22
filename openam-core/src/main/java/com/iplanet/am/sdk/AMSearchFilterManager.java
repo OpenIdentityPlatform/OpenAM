@@ -35,7 +35,9 @@ import com.iplanet.am.util.Cache;
 import com.sun.identity.shared.debug.Debug;
 import org.forgerock.opendj.ldap.DN;
 
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -117,8 +119,8 @@ public class AMSearchFilterManager {
         if (orgDN != null && organizationDN.equals(rootSuffixDN)) {
             orgDN = null;
         }
-        String cacheKey = (new Integer(objectType)).toString() + ":"
-                + searchTemplateName + ":" + organizationDN;
+        // Keep the default template (null) distinct from a template named "null".
+        List<?> cacheKey = Arrays.asList(objectType, searchTemplateName, organizationDN);
         if ((filter = (String) searchfilterMap.get(cacheKey)) == null) {
             IDirectoryServices dsServices = AMDirectoryAccessFactory
                     .getDirectoryServices();

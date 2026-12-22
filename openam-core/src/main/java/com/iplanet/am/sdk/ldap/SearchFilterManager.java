@@ -42,7 +42,9 @@ import com.sun.identity.shared.debug.Debug;
 import com.sun.identity.sm.SMSEntry;
 import org.forgerock.opendj.ldap.DN;
 
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -225,8 +227,8 @@ public class SearchFilterManager {
         if (orgDN != null && organizationDN.equals(ROOT_SUFFIX_DN)) {
             orgDN = null;
         }
-        String cacheKey = (new Integer(objectType)).toString() + ":"
-                + searchTemplateName + ":" + organizationDN;
+        // Keep the default template (null) distinct from a template named "null".
+        List<?> cacheKey = Arrays.asList(objectType, searchTemplateName, organizationDN);
         if ((filter = (String) searchfilterMap.get(cacheKey)) == null) {
             filter = getSearchFilterFromTemplate(objectType, orgDN,
                     searchTemplateName);

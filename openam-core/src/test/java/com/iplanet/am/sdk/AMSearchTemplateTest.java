@@ -41,6 +41,7 @@ import org.powermock.core.classloader.annotations.SuppressStaticInitializationFo
 import org.powermock.modules.testng.PowerMockTestCase;
 import org.powermock.reflect.Whitebox;
 import org.testng.annotations.BeforeMethod;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 @PrepareForTest({AMDirectoryAccessFactory.class, AMStoreConnection.class, AMCompliance.class})
@@ -86,21 +87,40 @@ public class AMSearchTemplateTest extends PowerMockTestCase {
     }
 
     @Test
-    public void shouldSendAndCacheNamedGlobalFilterSeparatelyFromDefault() {
+    public void shouldRejectMissingLiteralNullTemplateAfterDefaultLookup() {
+        when(directory.getSearchFilterFromTemplate(AMObject.USER, null, null))
+                .thenReturn("(objectclass=inetOrgPerson)");
+        when(directory.getSearchFilterFromTemplate(AMObject.USER, null, "null"))
+                .thenThrow(new IllegalStateException("Missing template"));
+
+        assertEquals(AMSearchFilterManager.getGlobalSearchFilter(AMObject.USER), "(objectclass=inetOrgPerson)");
+        expectThrows(IllegalStateException.class,
+                () -> AMSearchFilterManager.getGlobalSearchFilter(AMObject.USER, "null"));
+        verify(directory).getSearchFilterFromTemplate(AMObject.USER, null, "null");
+    }
+
+    @DataProvider
+    public Object[][] namedTemplates() {
+        return new Object[][] {{"SalesSearch", "(ou=Sales)"}, {"null", "(ou=Special)"}};
+    }
+
+    @Test(dataProvider = "namedTemplates")
+    public void shouldSendAndCacheNamedGlobalFilterSeparatelyFromDefault(String templateName, String namedFilter) {
         List<String> requests = new ArrayList<>();
         SOAPClient client = new SOAPClient("DirectoryManagerIF") {
             @Override
             public Object send(String message, String lbCookie, String cookies) {
                 requests.add(message);
-                return message.contains(">SalesSearch</String_3>") ? "(ou=Sales)" : "(objectclass=inetOrgPerson)";
+                return message.contains(">" + templateName + "</String_3>")
+                        ? namedFilter : "(objectclass=inetOrgPerson)";
             }
         };
         RemoteServicesImpl remote = Whitebox.newInstance(RemoteServicesImpl.class);
         Whitebox.setInternalState(remote, "client", client);
         when(AMDirectoryAccessFactory.getDirectoryServices()).thenReturn(remote);
 
-        assertEquals(AMSearchFilterManager.getGlobalSearchFilter(AMObject.USER, "SalesSearch"), "(ou=Sales)");
-        assertEquals(AMSearchFilterManager.getGlobalSearchFilter(AMObject.USER, "SalesSearch"), "(ou=Sales)");
+        assertEquals(AMSearchFilterManager.getGlobalSearchFilter(AMObject.USER, templateName), namedFilter);
+        assertEquals(AMSearchFilterManager.getGlobalSearchFilter(AMObject.USER, templateName), namedFilter);
         assertEquals(requests.size(), 1);
         assertFalse(requests.get(0).contains("String_2"));
 

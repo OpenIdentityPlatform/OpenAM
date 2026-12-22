@@ -66,6 +66,7 @@ public class DirectorySearchTemplateTest extends PowerMockTestCase {
         CommonUtils.searchtemplateMap = Collections.emptyMap();
         mockStatic(TemplateManager.class, SMSEntry.class, ComplianceServicesImpl.class);
         when(SMSEntry.getAMSdkBaseDN()).thenReturn(ROOT);
+        Whitebox.setInternalState(SearchFilterManager.class, "searchfilterMap", new Cache(10));
         templates = mock(TemplateManager.class);
         when(TemplateManager.getTemplateManager()).thenReturn(templates);
     }
@@ -88,6 +89,28 @@ public class DirectorySearchTemplateTest extends PowerMockTestCase {
 
         assertEquals(SearchFilterManager.getGlobalSearchFilter(AMObject.USER), "(uid=*)");
         assertEquals(SearchFilterManager.getSearchFilter(AMObject.USER, ""), "(uid=*)");
+    }
+
+    @Test
+    public void shouldRejectMissingLiteralNullTemplateAfterDefaultLookup() throws Exception {
+        when(templates.getSearchTemplate("BasicUserSearch", null, TemplateManager.SCOPE_TOP))
+                .thenReturn(new SearchTemplate("BasicUserSearch", new String[0], "objectclass=inetOrgPerson"));
+
+        assertEquals(SearchFilterManager.getGlobalSearchFilter(AMObject.USER), "(objectclass=inetOrgPerson)");
+        expectThrows(IllegalStateException.class,
+                () -> SearchFilterManager.getGlobalSearchFilter(AMObject.USER, "null"));
+    }
+
+    @Test
+    public void shouldKeepDefaultFilterAfterLiteralNullTemplateLookup() throws Exception {
+        when(templates.getSearchTemplate("null", null, TemplateManager.SCOPE_TOP))
+                .thenReturn(new SearchTemplate("null", new String[0], "ou=Special"));
+        when(templates.getSearchTemplate("BasicUserSearch", null, TemplateManager.SCOPE_TOP))
+                .thenReturn(new SearchTemplate("BasicUserSearch", new String[0], "objectclass=inetOrgPerson"));
+
+        assertEquals(SearchFilterManager.getGlobalSearchFilter(AMObject.USER, "null"), "(ou=Special)");
+        assertEquals(SearchFilterManager.getGlobalSearchFilter(AMObject.USER), "(objectclass=inetOrgPerson)");
+        assertEquals(SearchFilterManager.getGlobalSearchFilter(AMObject.USER, "null"), "(ou=Special)");
     }
 
     @Test
