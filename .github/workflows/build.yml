@@ -29,11 +29,11 @@ jobs:
       matrix:
         os: [ 'ubuntu-latest' ]
         java: [ '11', '17', '21', '25', '27' ]
-        # include: #TODO restore mac and windows matrix before merge into origin/master
-        #   - { os: 'macos-latest',   java: '11' }
-        #   - { os: 'macos-latest',   java: '27' }
-        #   - { os: 'windows-latest', java: '11' }
-        #   - { os: 'windows-latest', java: '27' }
+        include:
+          - { os: 'macos-latest',   java: '11' }
+          - { os: 'macos-latest',   java: '27' }
+          - { os: 'windows-latest', java: '11' }
+          - { os: 'windows-latest', java: '27' }
       fail-fast: false
     steps:
     - uses: actions/checkout@v7
