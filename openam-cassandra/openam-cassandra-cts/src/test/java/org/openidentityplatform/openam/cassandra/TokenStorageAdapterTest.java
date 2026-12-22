@@ -16,12 +16,16 @@
 package org.openidentityplatform.openam.cassandra;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -29,14 +33,19 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Calendar;
 import java.util.List;
+import java.util.concurrent.ExecutionException;
 import java.util.stream.Collectors;
 
+import org.forgerock.guice.core.GuiceTestCase;
+import org.forgerock.openam.cts.api.filter.TokenFilter;
+import org.forgerock.openam.cts.api.filter.TokenFilterBuilder;
 import org.forgerock.openam.cts.api.tokens.Token;
 import org.forgerock.openam.sm.datalayer.api.ConnectionFactory;
 import org.forgerock.openam.sm.datalayer.api.DataLayerException;
 import org.forgerock.openam.tokens.CoreTokenField;
 import org.forgerock.openam.tokens.TokenType;
 import org.forgerock.util.Options;
+import org.forgerock.util.query.QueryFilter;
 import org.junit.After;
 import org.junit.Test;
 import org.mockito.ArgumentCaptor;
@@ -46,6 +55,8 @@ import com.datastax.oss.driver.api.core.CqlSession;
 import com.datastax.oss.driver.api.core.cql.BoundStatement;
 import com.datastax.oss.driver.api.core.cql.PreparedStatement;
 import com.datastax.oss.driver.api.core.cql.ResultSet;
+import com.datastax.oss.driver.api.core.cql.SimpleStatement;
+import com.google.inject.Binder;
 
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
@@ -56,6 +67,104 @@ public class TokenStorageAdapterTest {
 	public void resetAdapterState() {
 		TokenStorageAdapter.static_statement_update = null;
 		TokenStorageAdapter.connectionFactory = null;
+	}
+
+	@Test
+	public void partialQueryPreparesStatementForOrdinaryIssuerValues() throws Exception {
+		assertPreparesStatement(QueryFilter.and(
+				QueryFilter.equalTo(CoreTokenField.TOKEN_TYPE, TokenType.STS),
+				QueryFilter.equalTo(CoreTokenField.STRING_ONE, "alpha")));
+		assertPreparesStatement(QueryFilter.and(
+				QueryFilter.equalTo(CoreTokenField.TOKEN_TYPE, TokenType.STS),
+				QueryFilter.equalTo(CoreTokenField.STRING_ONE, "team-OAUTH_BLACKLIST")));
+		assertPreparesStatement(QueryFilter.equalTo(CoreTokenField.TOKEN_ID, "OAUTH_BLACKLIST"));
+	}
+
+	@Test
+	public void partialQuerySkipsExplicitBlacklistQueries() throws Exception {
+		TokenStorageAdapter adapter = spy(new TokenStorageAdapter(null, null));
+		TokenFilter filter = new TokenFilterBuilder().returnAttribute(CoreTokenField.TOKEN_ID)
+				.withQuery(QueryFilter.and(
+						QueryFilter.equalTo(CoreTokenField.TOKEN_TYPE, TokenType.OAUTH_BLACKLIST),
+						QueryFilter.not(QueryFilter.equalTo(CoreTokenField.STRING_ONE, "01"))))
+				.build();
+
+		assertTrue(adapter.partialQuery(filter).isEmpty());
+		verify(adapter, never()).getPreparedStatement(any(SimpleStatement.class));
+
+		TokenFilter direct = new TokenFilterBuilder().returnAttribute(CoreTokenField.TOKEN_ID)
+				.withQuery(QueryFilter.equalTo(CoreTokenField.TOKEN_TYPE, "OAUTH_BLACKLIST")).build();
+		assertTrue(adapter.partialQuery(direct).isEmpty());
+		verify(adapter, never()).getPreparedStatement(any(SimpleStatement.class));
+	}
+
+	@Test
+	public void partialQueryDoesNotSkipNegatedBlacklistType() throws Exception {
+		assertPreparesStatement(QueryFilter.not(
+				QueryFilter.equalTo(CoreTokenField.TOKEN_TYPE, TokenType.OAUTH_BLACKLIST)));
+	}
+
+	@Test
+	public void partialQuerySkipsDisjunctionOfBlacklistQueries() throws Exception {
+		TokenStorageAdapter adapter = spy(new TokenStorageAdapter(null, null));
+		TokenFilter filter = new TokenFilterBuilder().returnAttribute(CoreTokenField.TOKEN_ID)
+				.withQuery(QueryFilter.or(
+						QueryFilter.and(
+								QueryFilter.equalTo(CoreTokenField.TOKEN_TYPE, TokenType.OAUTH_BLACKLIST),
+								QueryFilter.equalTo(CoreTokenField.STRING_ONE, "01")),
+						QueryFilter.and(
+								QueryFilter.equalTo(CoreTokenField.TOKEN_TYPE, TokenType.OAUTH_BLACKLIST),
+								QueryFilter.equalTo(CoreTokenField.STRING_ONE, "02"))))
+				.build();
+
+		assertTrue(adapter.partialQuery(filter).isEmpty());
+		verify(adapter, never()).getPreparedStatement(any(SimpleStatement.class));
+	}
+
+	@Test
+	public void partialQueryDoesNotSilentlySkipMixedTokenTypeDisjunction() throws Exception {
+		TokenStorageAdapter adapter = new TokenStorageAdapter(null, null);
+		TokenFilter filter = new TokenFilterBuilder().returnAttribute(CoreTokenField.TOKEN_ID)
+				.withQuery(QueryFilter.or(
+						QueryFilter.equalTo(CoreTokenField.TOKEN_TYPE, TokenType.OAUTH_BLACKLIST),
+						QueryFilter.equalTo(CoreTokenField.TOKEN_TYPE, TokenType.STS)))
+				.build();
+		try {
+			adapter.partialQuery(filter);
+			fail("Mixed token types must not trigger the blacklist shortcut");
+		} catch (DataLayerException expected) {
+			// Cassandra's query visitor does not support OR; retain that behavior.
+			assertTrue(expected.getCause() instanceof UnsupportedOperationException);
+		}
+	}
+
+	private void assertPreparesStatement(QueryFilter<CoreTokenField> query) throws Exception {
+		DataLayerConfiguration configuration = mock(DataLayerConfiguration.class);
+		when(configuration.getKeySpace()).thenReturn("cts");
+		when(configuration.getTableName()).thenReturn("tokens");
+		GuiceTestCase guice = new GuiceTestCase() {
+			@Override
+			public void configure(Binder binder) {
+				binder.bind(DataLayerConfiguration.class).toInstance(configuration);
+			}
+		};
+		guice.setupGuiceModules();
+		try {
+			TokenStorageAdapter adapter = spy(new TokenStorageAdapter(configuration, null));
+			ExecutionException stop = new ExecutionException(new IllegalStateException("stop before Cassandra"));
+			doThrow(stop).when(adapter).getPreparedStatement(any(SimpleStatement.class));
+			TokenFilter filter = new TokenFilterBuilder().returnAttribute(CoreTokenField.TOKEN_ID)
+					.withQuery(query).build();
+			try {
+				adapter.partialQuery(filter);
+				fail("Expected statement preparation");
+			} catch (DataLayerException expected) {
+				assertSame(stop, expected.getCause());
+			}
+			verify(adapter).getPreparedStatement(any(SimpleStatement.class));
+		} finally {
+			guice.teardownGuiceModules();
+		}
 	}
 
 	@Test
