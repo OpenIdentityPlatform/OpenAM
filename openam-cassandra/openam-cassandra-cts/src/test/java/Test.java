@@ -15,6 +15,7 @@
  * Portions Copyright 2026 3A Systems, LLC.
  */
 
+import static org.forgerock.openam.tokens.CoreTokenField.BLOB;
 import static org.forgerock.openam.tokens.CoreTokenField.DATE_ONE;
 import static org.forgerock.openam.tokens.CoreTokenField.INTEGER_ONE;
 import static org.forgerock.openam.tokens.CoreTokenField.STRING_ONE;
@@ -27,6 +28,7 @@ import static org.forgerock.util.query.QueryFilter.equalTo;
 import static org.forgerock.util.query.QueryFilter.greaterThanOrEqualTo;
 import static org.forgerock.util.query.QueryFilter.lessThanOrEqualTo;
 import static org.forgerock.util.query.QueryFilter.not;
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -345,5 +347,28 @@ public class Test extends GuiceTestCase {
 				+ row.getInt("remaining_ttl"));
 		assertTrue("Row must outlive the token expiry: " + rowExpiry, !rowExpiry.isBefore(expiry));
 		assertTrue("Row must expire by Cassandra's limit: " + rowExpiry, !rowExpiry.isAfter(limit));
+	}
+
+	@org.junit.Test
+	public void partialQueryKeepsTokensWithAndWithoutBlobs() throws Exception {
+		String group = UUID.randomUUID().toString();
+		Token missing = new Token(group + "-missing", TokenType.GENERIC);
+		Token populated = new Token(group + "-populated", TokenType.GENERIC);
+		byte[] blob = { 0, 1, -1, 42 };
+		populated.setBlob(blob);
+		for (Token token : new Token[] { missing, populated }) {
+			token.setAttribute(STRING_ONE, group);
+			adapter.create(token, Options.defaultOptions());
+		}
+
+		TokenFilter filter = new TokenFilterBuilder().returnAttribute(TOKEN_ID).returnAttribute(BLOB)
+				.and().withAttribute(TOKEN_TYPE, TokenType.GENERIC).withAttribute(STRING_ONE, group).build();
+		Map<String, PartialToken> results = adapter.partialQuery(filter).stream()
+				.collect(Collectors.toMap(token -> token.getValue(TOKEN_ID), Function.identity()));
+
+		assertEquals(Set.of(missing.getTokenId(), populated.getTokenId()), results.keySet());
+		assertEquals(Set.of(TOKEN_ID), results.get(missing.getTokenId()).getFields());
+		assertEquals(Set.of(TOKEN_ID, BLOB), results.get(populated.getTokenId()).getFields());
+		assertArrayEquals(blob, results.get(populated.getTokenId()).getValue(BLOB));
 	}
 }

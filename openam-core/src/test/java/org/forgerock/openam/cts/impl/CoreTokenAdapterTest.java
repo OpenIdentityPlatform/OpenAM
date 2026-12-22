@@ -22,6 +22,8 @@ import static org.mockito.ArgumentMatchers.nullable;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.List;
+import java.util.Map;
 
 import com.sun.identity.shared.debug.Debug;
 import org.forgerock.openam.cts.api.filter.TokenFilter;
@@ -135,6 +137,30 @@ public class CoreTokenAdapterTest {
 
         // Then
         verify(mockTaskDispatcher).partialQuery(eq(filter), eq(mockResultHandler));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void attributeQueryShouldOnlyReversePopulatedBlobs() throws Exception {
+        byte[] original = { 0, 1, -1, 42 };
+        byte[] stored = { 3, 2, 1 };
+        given(mockStrategy.reverse(stored)).willReturn(original);
+        PartialToken missing = new PartialToken(Map.of(CoreTokenField.TOKEN_ID, "missing"));
+        PartialToken populated = new PartialToken(Map.of(
+                CoreTokenField.TOKEN_ID, "populated", CoreTokenField.BLOB, stored));
+        ResultHandler<Collection<PartialToken>, CoreTokenException> handler = mock(ResultHandler.class);
+        given(handler.getResults()).willReturn(List.of(missing, populated));
+        given(mockResultHandlerFactory.getPartialQueryHandler()).willReturn(handler);
+        TokenFilter filter = new TokenFilterBuilder().returnAttribute(CoreTokenField.TOKEN_ID)
+                .returnAttribute(CoreTokenField.BLOB).build();
+
+        List<PartialToken> results = new ArrayList<>(adapter.attributeQuery(filter));
+
+        assertThat(results).hasSize(2);
+        assertThat(results.get(0).<String>getValue(CoreTokenField.TOKEN_ID)).isEqualTo("missing");
+        assertThat(results.get(0).getFields()).containsOnly(CoreTokenField.TOKEN_ID);
+        assertThat(results.get(1).<String>getValue(CoreTokenField.TOKEN_ID)).isEqualTo("populated");
+        assertThat(results.get(1).<byte[]>getValue(CoreTokenField.BLOB)).isEqualTo(original);
     }
 
     @Test
