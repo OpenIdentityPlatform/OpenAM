@@ -272,9 +272,15 @@ public class Test extends GuiceTestCase {
 		session.execute(insert, "sts-a", "STS");
 		session.execute(insert, "sts-b", "STS");
 		session.execute(insert, "session", "SESSION");
-		TokenFilter filter = new TokenFilterBuilder().returnAttribute(TOKEN_ID)
+		TokenFilter filter = new TokenFilterBuilder().returnAttribute(TOKEN_ID).withSizeLimit(1)
 				.and().withAttribute(TOKEN_TYPE, TokenType.STS).build();
 
+		assertEquals(1, adapter.partialQuery(filter).size());
+		verify(connection).prepare(argThat((SimpleStatement statement) ->
+				statement.getQuery().contains(" LIMIT 1 ")));
+		assertEquals(1, adapter.query(filter).size());
+
+		filter.setSizeLimit(0);
 		Set<String> expected = Set.of("sts-a", "sts-b");
 		assertEquals(expected, adapter.partialQuery(filter).stream()
 				.map(token -> token.<String>getValue(TOKEN_ID)).collect(Collectors.toSet()));

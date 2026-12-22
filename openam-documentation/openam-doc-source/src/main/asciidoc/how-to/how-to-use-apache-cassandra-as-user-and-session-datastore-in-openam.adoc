@@ -71,11 +71,16 @@ bin/cqlsh -f schema.cqlsh
 ----
 
 The CTS adapter uses the `coreTokenUserId` view for user ID equality, including queries that also filter by token type.
-For session handle lookups on an existing installation, check whether the `coreTokenString03` view exists.
-If it is missing, run only its `CREATE MATERIALIZED VIEW` statement from `schema.cqlsh` in the CTS keyspace, adjusting the base table name if needed.
 If the driver cannot find a matching view for the configured table, OpenAM queries the table directly.
 
-A monitoring query that counts tokens by type alone uses `ALLOW FILTERING` on the base table.
+When upgrading, check for the `coreTokenString03` view used for session handle lookups.
+If it is missing, pause handle lookups and run only its `CREATE MATERIALIZED VIEW` statement from `schema.cqlsh` in the CTS keyspace, adjusting the base table name if needed.
+Cassandra populates the view in the background, so lookups can miss existing sessions while the view is building.
+Before resuming lookups, wait for `nodetool viewbuildstatus cts coretokenstring03` to report completion on all nodes.
+Replace `cts` with your CTS keyspace name if it differs.
+
+Monitoring queries that filter only by token type use `ALLOW FILTERING` on the base table, even if an older installation still has a `coreTokenType` view.
+That view groups all tokens of each type in one partition, which can concentrate load on a few replicas when one type dominates.
 With the default schema, Cassandra scans all token partitions and OpenAM collects the matching IDs before counting them.
 Choose the monitoring interval with the total number of stored tokens in mind.
 
