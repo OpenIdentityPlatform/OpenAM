@@ -236,6 +236,8 @@ async function runClient(classpath, realm, value, proxy, report, identity) {
           report.identity = true;
         } else if (line === "CLIENTSDK read") {
           report.read = true;
+        } else if (line === "CLIENTSDK read-fault userAlreadyExist") {
+          report.readFault = "userAlreadyExist";
         } else if (line === "CLIENTSDK logout") {
           report.logout = true;
         } else {
@@ -390,10 +392,6 @@ async function runScenario(artifacts, info, { rejectRead = false, lifecycle = fa
   return report;
 }
 
-function expectSuccessfulRead(report) {
-  expect(report.read, "SDK read must return the exact saved value").toBe(true);
-}
-
 for (const rejectRead of [false, true]) {
   const mode = rejectRead ? "reports targeted SOAP read failure" : "reads saved configuration over SOAP";
   test("Client SDK " + mode, async ({}, info) => {
@@ -409,16 +407,12 @@ for (const rejectRead of [false, true]) {
     for (const read of report.reads) {
       expect(read, "SOAP read of the fixture used the restored session").toMatchObject({
         method: "POST", operation: "read", sameSession: true, advertisedEndpoint: true,
-        rejectedByProxy: rejectRead, status: rejectRead ? 503 : 200,
+        rejectedByProxy: rejectRead, status: rejectRead ? 500 : 200,
       });
     }
-    if (rejectRead) {
-      expect(report.failures).toEqual(["read"]);
-      expect(() => expectSuccessfulRead(report)).toThrow("SDK read must return the exact saved value");
-    } else {
-      expect(report.failures).toEqual([]);
-      expectSuccessfulRead(report);
-    }
+    expect(report.failures, "Unexpected SDK failures").toEqual([]);
+    expect(report.readFault).toBe(rejectRead ? "userAlreadyExist" : undefined);
+    expect(report.read, "SDK read returned the exact saved value").toBe(!rejectRead);
   });
 }
 

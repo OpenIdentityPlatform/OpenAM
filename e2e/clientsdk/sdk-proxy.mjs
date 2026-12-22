@@ -16,9 +16,14 @@
 
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { readFile } from "node:fs/promises";
 import { createServer, request as httpRequest } from "node:http";
 
 const MAX_MESSAGE_BYTES = 8 * 1024 * 1024;
+const readFault = new URL(
+  "../../openam-core/src/test/resources/com/sun/identity/jaxrpc/golden/SMSObjectIF/read__faultSMSException.response.xml",
+  import.meta.url,
+);
 
 async function messageBody(stream, limit = MAX_MESSAGE_BYTES) {
   const chunks = [];
@@ -104,6 +109,7 @@ function smsEndpoint(body, upstream, basePath) {
 }
 
 export async function startSdkProxy(baseUrl, targetDn, rejectRead, identity) {
+  const fault = rejectRead ? await readFile(readFault) : null;
   const upstream = new URL(baseUrl);
   const basePath = upstream.pathname.replace(/\/$/, "");
   const namingPath = basePath + "/namingservice";
@@ -189,9 +195,9 @@ export async function startSdkProxy(baseUrl, targetDn, rejectRead, identity) {
             rejectedByProxy: false, advertisedEndpoint: advertisedEndpoint === url.href,
           };
           reads.push(observation);
-          if (rejectRead && adminValidated && observation.sameSession && observation.advertisedEndpoint) {
+          if (fault && adminValidated && observation.sameSession && observation.advertisedEndpoint) {
             observation.rejectedByProxy = true;
-            response.writeHead(503).end();
+            response.writeHead(500, { "Content-Type": "text/xml; charset=utf-8" }).end(fault);
             return;
           }
         }

@@ -3,21 +3,36 @@
 The suite runs the Client SDK from the OpenAM distribution in a fresh JDK 11 process for each case.
 
 1. Read the saved configuration of a disposable realm through the SOAP address returned by the Naming Service.
-2. Reject that exact read after validating the session and verify that the client detects the failure.
+2. Return the recorded HTTP 500 SOAP fault for that exact read after validating the session. Require the SDK to throw `SMSException` with the fixture's `userAlreadyExist` error code.
 3. Create a user, find it by name and universal ID, update and reread an attribute, then change the password in the user's own session. Verify that the new password works and the old one fails. Delete the user and confirm absence by both a direct check and a successful empty search.
 
 The tests check the SOAP calls through a loopback proxy and verify logout on the server. The user lifecycle case matches each operation on `POST /jaxrpc/DirectoryManagerIF` to the expected session, user and realm.
 
 ## Select the build artifacts
 
-Use the WAR and distribution ZIP from the same Ubuntu/JDK 11 build. For a JAX-RPC RI build that includes the standalone SDK fixes for [user creation](https://github.com/OpenIdentityPlatform/OpenAM/issues/1302) and [password changes](https://github.com/OpenIdentityPlatform/OpenAM/issues/1307), use [the JDK 11 artifact from Build 50085410714](https://github.com/OpenIdentityPlatform/OpenAM/actions/runs/50085410714/artifacts/17135721093). Extract the artifact with its directory structure intact. Run these commands from the OpenAM checkout root.
+Use the WAR, distribution ZIP and configurator ZIP from the same JDK 11 build. The JAX-RPC RI baseline from [Build 50085410714](https://github.com/OpenIdentityPlatform/OpenAM/actions/runs/50085410714) includes the standalone SDK fixes for [user creation](https://github.com/OpenIdentityPlatform/OpenAM/issues/1302) and [password changes](https://github.com/OpenIdentityPlatform/OpenAM/issues/1307). Run these commands from the root of the checkout containing the tests.
 
 ```sh
-export OPENAM_BUILD_DIR=/absolute/path/to/ubuntu-latest-11
 export CLIENTSDK_ARTIFACTS=$(mktemp -d)
 export OPENAM_WAR_REVISION=811650b9ac659f193a99f264816410ea22e66354
 export OPENAM_TEST_REVISION=$(git rev-parse HEAD)
 ```
+
+### Rebuild the RI baseline
+
+With Git, Maven and JDK 11 on `PATH`, set `JAVA_HOME` to JDK 11 and build in a separate checkout. The local clone requires a full checkout containing the pinned commit. Keep running the tests from the original checkout.
+
+```sh
+export OPENAM_BUILD_DIR="$CLIENTSDK_ARTIFACTS/ri"
+git clone --no-checkout . "$OPENAM_BUILD_DIR"
+git -C "$OPENAM_BUILD_DIR" checkout --detach "$OPENAM_WAR_REVISION"
+(
+  cd "$OPENAM_BUILD_DIR" &&
+  MAVEN_OPTS=-Xmx6g mvn --batch-mode -DskipTests -pl :openam-distribution-kit -am package
+)
+```
+
+`OPENAM_BUILD_DIR` points to the build root containing `openam-server/target/OpenAM-*.war`, `openam-distribution/openam-distribution-kit/target/OpenAM-*.zip` and `openam-distribution/openam-distribution-ssoconfiguratortools/target/SSOConfiguratorTools-*.zip`. If you already have the extracted `ubuntu-latest-11` artifact, skip the build and set `OPENAM_BUILD_DIR` to its absolute path with this directory structure intact.
 
 Local runs require both revisions as full 40-character lowercase commit SHAs. For a different build, set `OPENAM_WAR_REVISION` to its source revision. In CI, `Download artifacts` extracts `ubuntu-latest-11` into `$GITHUB_WORKSPACE`. After the image build, the workflow checks out the tests and SOAP fixtures into `playwright-src/` and runs Playwright from `playwright-src/e2e`. The SDK suite reads the original WAR and distribution ZIP from `$GITHUB_WORKSPACE` through `OPENAM_BUILD_DIR` and reports `GITHUB_SHA` for both revisions.
 

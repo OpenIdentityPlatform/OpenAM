@@ -1,8 +1,10 @@
 # OpenAM SOAP end-to-end tests
 
-Use a disposable OpenAM IDP. Follow the [Client SDK setup](../clientsdk/README.md)
-through the single-container configuration step to run the JAX-RPC RI WAR with
-embedded OpenDJ. Keep `OPENAM_BASE_URL`, `OPENAM_ROOT_SUFFIX`, `OPENAM_ADMIN_USER`
+Use a disposable OpenAM IDP. Follow the [Client SDK build instructions](../clientsdk/README.md#select-the-build-artifacts)
+to rebuild the pinned JAX-RPC RI revision with JDK 11 after the CI artifact expires.
+Set `OPENAM_BUILD_DIR` to the build root containing `openam-server/` and
+`openam-distribution/`. Continue through the [single-container setup](../clientsdk/README.md#start-a-single-openam-container)
+to run the WAR with embedded OpenDJ. Keep `OPENAM_BASE_URL`, `OPENAM_ROOT_SUFFIX`, `OPENAM_ADMIN_USER`
 and `OPENAM_ADMIN_PASS` set. The administrator needs permission to manage users
 in `/`, read identities, configure logging and write to the selected log.
 
@@ -43,9 +45,15 @@ contract observed on [RI build 811650b9ac](https://github.com/OpenIdentityPlatfo
 Each POST uses an empty `SOAPAction`. The five successful operations return HTTP
 200. A logged-out session in `attributesRequest` and an absent user in `read`
 return HTTP 500 with `TokenExpired` and `ObjectNotFound` respectively.
-The tests compare XML names by namespace and local name. Session IDs and
+The WSDL test follows each operation's input and output message references
+to their parts and compares the element names with the corresponding SOAP
+body fixtures by namespace and local name. Session IDs and
 fixture values replace placeholders in memory. Traces, screenshots and video
 are disabled for these exchanges because `attributesResponse` echoes the token.
+
+If profile creation fails, cleanup retries the lookup for up to five seconds.
+It deletes only a user with the expected realm, username and unique `cn` marker.
+If cleanup remains unconfirmed, the failure includes the generated username for inspection.
 
 The SOAP checks and authenticated REST calls use the SSO cookie name from
 `/json/serverinfo/*`. Set `OPENAM_LB_COOKIE_NAME` to match

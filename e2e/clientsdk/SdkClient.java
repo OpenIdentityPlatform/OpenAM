@@ -26,6 +26,7 @@ import com.sun.identity.idm.IdType;
 import com.sun.identity.security.AdminTokenAction;
 import com.sun.identity.sm.ServiceConfig;
 import com.sun.identity.sm.ServiceConfigManager;
+import com.sun.identity.sm.SMSException;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -268,12 +269,16 @@ public class SdkClient {
                 send("identity");
             } else {
                 stage = "read";
-                ServiceConfig config = new ServiceConfigManager("amRealmBaseURL", restored)
-                        .getOrganizationConfig(args[1], null);
-                Set<String> stored = config == null ? null
-                        : config.getAttributesWithoutDefaultsForRead().get("base-url-fixed-value");
-                require(Set.of(args[2]).equals(stored));
-                send("read");
+                ServiceConfigManager configs = new ServiceConfigManager("amRealmBaseURL", restored);
+                try {
+                    ServiceConfig config = configs.getOrganizationConfig(args[1], null);
+                    require(config != null && Set.of(args[2]).equals(
+                            config.getAttributesWithoutDefaultsForRead().get("base-url-fixed-value")));
+                    send("read");
+                } catch (SMSException fault) {
+                    require("userAlreadyExist".equals(fault.getErrorCode()));
+                    send("read-fault userAlreadyExist");
+                }
             }
         } catch (Exception | LinkageError failure) {
             send("failure " + stage);

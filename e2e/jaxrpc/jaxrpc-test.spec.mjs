@@ -167,6 +167,19 @@ test("AssertionManagerServlet rejects an untrusted caller", async ({ request }) 
   expect(response.status()).toBe(403);
 });
 
+async function fixtureElement(page, filename) {
+  const xml = await readFile(new URL(`./identityservices/${filename}.xml`, import.meta.url), "utf8");
+  return page.evaluate((text) => {
+    const document = new DOMParser().parseFromString(text, "application/xml");
+    const bodies = document.getElementsByTagNameNS("http://schemas.xmlsoap.org/soap/envelope/", "Body");
+    if (bodies.length !== 1 || bodies[0].childElementCount !== 1) {
+      throw new Error("Expected one SOAP body element in the IdentityServices fixture");
+    }
+    const element = bodies[0].firstElementChild;
+    return { namespace: element.namespaceURI, name: element.localName };
+  }, xml);
+}
+
 test("IdentityServices publishes a document/literal WSDL", async ({ request, page }) => {
   const endpoint = `${OPENAM_BASE}/identityservices/IdentityServices`;
   const response = await request.get(`${endpoint}?wsdl`, {
@@ -199,6 +212,22 @@ test("IdentityServices publishes a document/literal WSDL", async ({ request, pag
       return { namespace: element.lookupNamespaceURI(parts[0] ?? null), name };
     }
 
+    function messageElement(operation, direction) {
+      const label = operation.getAttribute("name") + " " + direction;
+      const links = childrenNamed(operation, wsdlNamespace, direction);
+      if (links.length !== 1) throw new Error(`Expected one ${label} message reference`);
+      const { namespace, name } = reference(links[0], "message");
+      const messages = childrenNamed(root, wsdlNamespace, "message").filter(
+        (message) => message.getAttribute("name") === name,
+      );
+      if (namespace !== root.getAttribute("targetNamespace") || messages.length !== 1) {
+        throw new Error(`Cannot resolve ${label} message ${name}`);
+      }
+      const parts = childrenNamed(messages[0], wsdlNamespace, "part");
+      if (parts.length !== 1) throw new Error(`Expected one part in ${label} message ${name}`);
+      return reference(parts[0], "element");
+    }
+
     const services = childrenNamed(root, wsdlNamespace, "service").map((service) => ({
       name: service.getAttribute("name"),
       ports: childrenNamed(service, wsdlNamespace, "port").map((port) => ({
@@ -209,7 +238,11 @@ test("IdentityServices publishes a document/literal WSDL", async ({ request, pag
     }));
     const portTypes = childrenNamed(root, wsdlNamespace, "portType").map((type) => ({
       name: type.getAttribute("name"),
-      operations: childrenNamed(type, wsdlNamespace, "operation").map((op) => op.getAttribute("name")).sort(),
+      operations: childrenNamed(type, wsdlNamespace, "operation").map((op) => ({
+        name: op.getAttribute("name"),
+        input: messageElement(op, "input"),
+        output: messageElement(op, "output"),
+      })).sort((a, b) => a.name.localeCompare(b.name)),
     }));
     const bindings = childrenNamed(root, wsdlNamespace, "binding").flatMap((binding) =>
       childrenNamed(binding, soapNamespace, "binding").map((soapBinding) => {
@@ -248,7 +281,12 @@ test("IdentityServices publishes a document/literal WSDL", async ({ request, pag
       addresses: [endpoint],
     }],
   }]);
-  expect(wsdl.portTypes).toEqual([{ name: "IdentityServicesImpl", operations }]);
+  const expectedOperations = await Promise.all(operations.map(async (name) => ({
+    name,
+    input: await fixtureElement(page, name + ".request"),
+    output: await fixtureElement(page, name + ".response"),
+  })));
+  expect(wsdl.portTypes).toEqual([{ name: "IdentityServicesImpl", operations: expectedOperations }]);
   expect(wsdl.bindings).toHaveLength(1);
   const [binding] = wsdl.bindings;
   expect(binding.name).toBe("IdentityServicesImplPortBinding");

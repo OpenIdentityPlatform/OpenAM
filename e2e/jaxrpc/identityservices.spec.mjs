@@ -62,11 +62,19 @@ async function logout(token) {
   await rest("Closed session", users + "?_action=idFromSession", { token, status: 401 });
 }
 
-async function removeProfile(options, username, cn) {
-  // A failed create may have committed before the response was lost.
+async function removeProfile(options, username, cn, unconfirmedCreate) {
   const url = users + "/" + username;
-  const lookup = await rest("Lookup fixture user", url, { ...options, method: "GET", status: [200, 404] });
-  if (lookup.status === 404) return;
+  const find = (status) => rest("Lookup fixture user", url, { ...options, method: "GET", status });
+  let lookup;
+  if (unconfirmedCreate) {
+    // A gateway timeout can precede the write. A 404 cannot confirm absence in this case.
+    await expect(async () => {
+      lookup = await find(200);
+    }).toPass({ timeout: 5_000 });
+  } else {
+    lookup = await find([200, 404]);
+    if (lookup.status === 404) return;
+  }
   const user = await readJson(lookup, "fixture user");
   if (user.realm !== "/" || user.username !== username || !Array.isArray(user.cn)
       || user.cn.length !== 1 || user.cn[0] !== cn) {
@@ -90,15 +98,25 @@ const test = base.extend({
     const givenName = "profile-" + randomUUID();
     const password = "Aa1!" + randomUUID();
     const options = { token: admin, version: userVersion };
+    let created = false;
+    let failure;
     try {
       await rest("Create fixture user", users + "?_action=create", {
         ...options, status: 201,
         data: { username, userpassword: password, cn, givenName, sn: "Test", mail: username + "@example.org" },
       });
+      created = true;
       await use({ username, givenName, password });
-    } finally {
-      await removeProfile(options, username, cn);
+    } catch (error) {
+      failure = error;
     }
+    try {
+      await removeProfile(options, username, cn, !created);
+    } catch (error) {
+      const reason = failure ? failure.message + "\n" : "";
+      throw new Error(`${reason}Could not verify cleanup of fixture user ${username}`, { cause: error });
+    }
+    if (failure) throw failure;
   },
 });
 
