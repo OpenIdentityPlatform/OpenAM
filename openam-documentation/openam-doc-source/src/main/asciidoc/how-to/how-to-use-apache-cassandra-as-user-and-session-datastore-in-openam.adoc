@@ -70,6 +70,15 @@ bin/cqlsh -f import.cql
 bin/cqlsh -f schema.cqlsh
 ----
 
+The CTS adapter uses the `coreTokenUserId` view for user ID equality, including queries that also filter by token type.
+For session handle lookups on an existing installation, check whether the `coreTokenString03` view exists.
+If it is missing, run only its `CREATE MATERIALIZED VIEW` statement from `schema.cqlsh` in the CTS keyspace, adjusting the base table name if needed.
+If the driver cannot find a matching view for the configured table, OpenAM queries the table directly.
+
+A monitoring query that counts tokens by type alone uses `ALLOW FILTERING` on the base table.
+With the default schema, Cassandra scans all token partitions and OpenAM collects the matching IDs before counting them.
+Choose the monitoring interval with the total number of stored tokens in mind.
+
 For CTS entries with an expiry date, OpenAM calculates the Cassandra TTL from the remaining lifetime plus five minutes.
 CQL limits the TTL to 630,720,000 seconds (20 years).
 The Cassandra version and storage compatibility mode can impose an earlier maximum expiration date.

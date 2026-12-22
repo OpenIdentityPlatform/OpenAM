@@ -18,6 +18,7 @@
 import static org.forgerock.openam.tokens.CoreTokenField.DATE_ONE;
 import static org.forgerock.openam.tokens.CoreTokenField.INTEGER_ONE;
 import static org.forgerock.openam.tokens.CoreTokenField.STRING_ONE;
+import static org.forgerock.openam.tokens.CoreTokenField.STRING_THREE;
 import static org.forgerock.openam.tokens.CoreTokenField.TOKEN_ID;
 import static org.forgerock.openam.tokens.CoreTokenField.TOKEN_TYPE;
 import static org.forgerock.openam.tokens.CoreTokenField.USER_ID;
@@ -32,7 +33,11 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
@@ -52,9 +57,11 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import org.forgerock.guice.core.GuiceTestCase;
+import org.forgerock.openam.cts.CTSPersistentStore;
 import org.forgerock.openam.cts.api.filter.TokenFilter;
 import org.forgerock.openam.cts.api.filter.TokenFilterBuilder;
 import org.forgerock.openam.cts.api.tokens.Token;
+import org.forgerock.openam.cts.monitoring.impl.persistence.CtsPersistenceOperationsDelegate;
 import org.forgerock.openam.sm.datalayer.api.ConnectionFactory;
 import org.forgerock.openam.sm.datalayer.api.query.PartialToken;
 import org.forgerock.openam.tokens.CoreTokenField;
@@ -71,6 +78,7 @@ import org.openidentityplatform.openam.cassandra.embedded.Server;
 
 import com.datastax.oss.driver.api.core.CqlSession;
 import com.datastax.oss.driver.api.core.cql.Row;
+import com.datastax.oss.driver.api.core.cql.SimpleStatement;
 import com.google.inject.Binder;
 import com.iplanet.am.util.SystemProperties;
 
@@ -78,6 +86,7 @@ public class Test extends GuiceTestCase {
 
 	private static Server cassandra;
 	private static CqlSession session;
+	private CqlSession connection;
 	private TokenStorageAdapter adapter;
 	private final DataLayerConfiguration configuration = mock(DataLayerConfiguration.class);
 
@@ -93,8 +102,10 @@ public class Test extends GuiceTestCase {
 		when(configuration.getTableName()).thenReturn("tokens");
 		@SuppressWarnings("unchecked")
 		ConnectionFactory<CqlSession> factory = mock(ConnectionFactory.class);
-		when(factory.create()).thenReturn(session);
+		connection = mock(CqlSession.class, delegatesTo(session));
+		when(factory.create()).thenReturn(connection);
 		adapter = new TokenStorageAdapter(configuration, factory);
+		session.execute("TRUNCATE cts.tokens");
 	}
 
 	@After
@@ -253,6 +264,59 @@ public class Test extends GuiceTestCase {
 				.withQuery(and(equalTo(TOKEN_TYPE, TokenType.OAUTH_BLACKLIST), not(equalTo(STRING_ONE, "a"))))
 				.build();
 		assertTrue(adapter.partialQuery(positive).isEmpty());
+	}
+
+	@org.junit.Test
+	public void queriesAndCountsOnlyStsTokens() throws Exception {
+		String insert = "INSERT INTO cts.tokens (coreTokenId, coreTokenType) VALUES (?, ?)";
+		session.execute(insert, "sts-a", "STS");
+		session.execute(insert, "sts-b", "STS");
+		session.execute(insert, "session", "SESSION");
+		TokenFilter filter = new TokenFilterBuilder().returnAttribute(TOKEN_ID)
+				.and().withAttribute(TOKEN_TYPE, TokenType.STS).build();
+
+		Set<String> expected = Set.of("sts-a", "sts-b");
+		assertEquals(expected, adapter.partialQuery(filter).stream()
+				.map(token -> token.<String>getValue(TOKEN_ID)).collect(Collectors.toSet()));
+		assertEquals(expected, adapter.query(filter).stream().map(Token::getTokenId).collect(Collectors.toSet()));
+
+		CTSPersistentStore store = mock(CTSPersistentStore.class);
+		when(store.attributeQuery(any(TokenFilter.class))).thenAnswer(call -> adapter.partialQuery(call.getArgument(0)));
+		assertEquals(2, new CtsPersistenceOperationsDelegate(store).countTokenEntries(TokenType.STS));
+	}
+
+	@org.junit.Test
+	public void findsSessionByHandleOnFreshSchema() throws Exception {
+		session.execute("INSERT INTO cts.tokens (coreTokenId, coreTokenType, coreTokenString03)"
+				+ " VALUES ('session-1', 'SESSION', 'handle-1')");
+		TokenFilter filter = new TokenFilterBuilder().withAttribute(STRING_THREE, "handle-1").build();
+		assertEquals("session-1", adapter.query(filter).iterator().next().getTokenId());
+		verify(connection).prepare(argThat((SimpleStatement statement) ->
+				statement.getQuery().contains(" FROM cts.coretokenstring03 ")));
+	}
+
+	@org.junit.Test
+	public void filtersWithinTheUserViewOnFreshSchema() throws Exception {
+		String insert = "INSERT INTO cts.tokens (coreTokenId, coreTokenType, coreTokenUserId) VALUES (?, ?, ?)";
+		session.execute(insert, "demo-sts", "STS", "demo");
+		session.execute(insert, "demo-session", "SESSION", "demo");
+		session.execute(insert, "other-sts", "STS", "other");
+		TokenFilter filter = new TokenFilterBuilder().returnAttribute(TOKEN_ID).and()
+				.withAttribute(USER_ID, "demo").withAttribute(TOKEN_TYPE, TokenType.STS).build();
+		assertEquals(Set.of("demo-sts"), adapter.partialQuery(filter).stream()
+				.map(token -> token.<String>getValue(TOKEN_ID)).collect(Collectors.toSet()));
+		verify(connection).prepare(argThat((SimpleStatement statement) ->
+				statement.getQuery().contains(" FROM cts.coretokenuserid ")));
+	}
+
+	@org.junit.Test
+	public void usesConfiguredTableWhenTheViewBelongsToAnotherTable() throws Exception {
+		session.execute("CREATE TABLE cts.legacy (coreTokenId text PRIMARY KEY, coreTokenString03 text)");
+		session.execute("INSERT INTO cts.legacy (coreTokenId, coreTokenString03) VALUES ('legacy-id', 'handle-2')");
+		when(configuration.getTableName()).thenReturn("legacy");
+		TokenFilter filter = new TokenFilterBuilder().returnAttribute(TOKEN_ID)
+				.withAttribute(STRING_THREE, "handle-2").build();
+		assertEquals("legacy-id", adapter.partialQuery(filter).iterator().next().getValue(TOKEN_ID));
 	}
 
 	@org.junit.Test

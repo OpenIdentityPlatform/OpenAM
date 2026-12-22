@@ -57,6 +57,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.*;
 
+import com.datastax.oss.driver.api.core.CqlIdentifier;
 import com.datastax.oss.driver.api.core.CqlSession;
 import com.datastax.oss.driver.api.core.cql.BoundStatement;
 import com.datastax.oss.driver.api.core.cql.PreparedStatement;
@@ -275,8 +276,7 @@ public class TokenStorageAdapter implements org.forgerock.openam.sm.datalayer.ap
 	public Collection<Token> query(TokenFilter query) throws DataLayerException {
 		try {
 			Filter filter = query.getQuery().accept(new QueryFilterVisitor(), null);
-			Select select = selectFrom(cfg.getKeySpace(), filter.getTable()).all();
-			return executeQuery(query, filter, select, this::Row2Token);
+			return executeQuery(query, filter, this::Row2Token);
 		} catch (Throwable e) {
 			throw new DataLayerException(MessageFormat.format("query {0}", query), e);
 		}
@@ -377,22 +377,40 @@ public class TokenStorageAdapter implements org.forgerock.openam.sm.datalayer.ap
 			columns.add(CoreTokenField.TOKEN_ID.toString());
 			// Read the columns needed for exclusions without adding them to the returned PartialToken.
 			columns.addAll(filter.excludedColumns());
-			Select select = selectFrom(cfg.getKeySpace(), filter.getTable()).columns(columns.toArray(new String[0]));
-			return executeQuery(query, filter, select, row -> Row2ParitalToken(fields, row));
+			return executeQuery(query, filter, row -> Row2ParitalToken(fields, row), columns.toArray(new String[0]));
 		} catch (Throwable e) {
 			throw new DataLayerException(MessageFormat.format("partialQuery {0}", query), e);
 		}
 	}
 
-	private <T> Collection<T> executeQuery(TokenFilter query, Filter filter, Select select, Function<Row, T> convert)
+	private boolean hasView(String name) throws DataLayerException {
+		CqlIdentifier field = CqlIdentifier.fromCql(name);
+		return getSession().getMetadata().getKeyspace(cfg.getKeySpace())
+				.flatMap(keyspace -> keyspace.getView(field))
+				.filter(view -> view.getBaseTable().equals(CqlIdentifier.fromCql(cfg.getTableName())))
+				.filter(view -> view.includesAllColumns() && view.getPartitionKey().size() == 1
+						&& view.getPartitionKey().get(0).getName().equals(field))
+				.isPresent();
+	}
+
+	private <T> Collection<T> executeQuery(TokenFilter query, Filter filter, Function<Row, T> convert, String... columns)
 			throws DataLayerException, ExecutionException {
+		String table = filter.getTable();
+		boolean allowFiltering = filter.allowFilter();
+		// Older installations may lack a view, or it may belong to another CTS table in this keyspace.
+		if (!table.equals(cfg.getTableName()) && !hasView(table)) {
+			table = cfg.getTableName();
+			allowFiltering = true;
+		}
+		var from = selectFrom(cfg.getKeySpace(), table);
+		Select select = columns.length == 0 ? from.all() : from.columns(columns);
 		Object[] values = new Object[filter.clauses.size()];
 		for (int i = 0; i < values.length; i++) {
 			Filter.Clause clause = filter.clauses.get(i);
 			select = select.where(clause.relation);
 			values[i] = clause.value;
 		}
-		if (filter.allowFilter()) {
+		if (allowFiltering) {
 			select = select.allowFiltering();
 		}
 		int limit = query.getSizeLimit();
