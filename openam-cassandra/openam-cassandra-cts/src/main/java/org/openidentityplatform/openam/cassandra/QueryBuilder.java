@@ -12,7 +12,7 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  * Copyright 2015-2016 ForgeRock AS.
- * Copyright 2019-2025 3A Systems, LLC.
+ * Copyright 2019-2026 3A Systems, LLC.
  */
 
 package org.openidentityplatform.openam.cassandra;
@@ -43,7 +43,6 @@ import com.datastax.oss.driver.api.core.CqlSession;
 import com.datastax.oss.driver.api.core.cql.Row;
 import com.datastax.oss.driver.api.core.cql.SimpleStatement;
 import com.sun.identity.shared.debug.Debug;
-import com.datastax.oss.driver.api.querybuilder.relation.Relation;
 import com.datastax.oss.driver.api.querybuilder.select.Select;
 
 import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.*;
@@ -85,8 +84,8 @@ public class QueryBuilder extends org.forgerock.openam.sm.datalayer.api.query.Qu
 			}
 			Select select=selectFrom(this.filter.getTable())
 					.columns(requestedAttributes.toArray(new String[0]));
-			for(Relation relation : this.filter.clauses) {
-				select=select.where(relation);
+			for (Filter.Clause clause : this.filter.clauses) {
+				select = select.where(clause.relation);
 			}
 			select=select.allowFiltering();
     		if (this.sizeLimit>0) {

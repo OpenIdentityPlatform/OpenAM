@@ -15,16 +15,21 @@
  * Portions Copyright 2026 3A Systems, LLC.
  */
 
+import static org.forgerock.openam.tokens.CoreTokenField.DATE_ONE;
+import static org.forgerock.openam.tokens.CoreTokenField.INTEGER_ONE;
 import static org.forgerock.openam.tokens.CoreTokenField.STRING_ONE;
 import static org.forgerock.openam.tokens.CoreTokenField.TOKEN_ID;
 import static org.forgerock.openam.tokens.CoreTokenField.TOKEN_TYPE;
 import static org.forgerock.openam.tokens.CoreTokenField.USER_ID;
 import static org.forgerock.util.query.QueryFilter.and;
 import static org.forgerock.util.query.QueryFilter.equalTo;
+import static org.forgerock.util.query.QueryFilter.greaterThanOrEqualTo;
+import static org.forgerock.util.query.QueryFilter.lessThanOrEqualTo;
 import static org.forgerock.util.query.QueryFilter.not;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
 import static org.mockito.Mockito.mock;
@@ -34,10 +39,16 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.Calendar;
 import java.util.Collection;
+import java.util.GregorianCalendar;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import org.forgerock.guice.core.GuiceTestCase;
@@ -46,8 +57,10 @@ import org.forgerock.openam.cts.api.filter.TokenFilterBuilder;
 import org.forgerock.openam.cts.api.tokens.Token;
 import org.forgerock.openam.sm.datalayer.api.ConnectionFactory;
 import org.forgerock.openam.sm.datalayer.api.query.PartialToken;
+import org.forgerock.openam.tokens.CoreTokenField;
 import org.forgerock.openam.tokens.TokenType;
 import org.forgerock.util.Options;
+import org.forgerock.util.query.QueryFilter;
 import org.junit.After;
 import org.junit.AfterClass;
 import org.junit.Before;
@@ -136,6 +149,70 @@ public class Test extends GuiceTestCase {
 		Collection<Token> full = adapter.query(filter);
 		assertEquals(1, full.size());
 		assertEquals("sts-02", full.iterator().next().getTokenId());
+	}
+
+	@org.junit.Test
+	public void bindsBothDateBoundsRegardlessOfOrder() throws Exception {
+		String insert = "INSERT INTO cts.tokens (coreTokenId, coreTokenType, coreTokenDate01, coreTokenString01)"
+				+ " VALUES (?, 'SAML2', ?, ?)";
+		for (int day = 1; day <= 5; day++) {
+			session.execute(insert, "d" + day, december(day).toInstant(), "0" + day);
+		}
+		QueryFilter<CoreTokenField> type = equalTo(TOKEN_TYPE, TokenType.SAML2);
+		QueryFilter<CoreTokenField> exclude = not(equalTo(STRING_ONE, "03"));
+		QueryFilter<CoreTokenField> lower = greaterThanOrEqualTo(DATE_ONE, december(2));
+		QueryFilter<CoreTokenField> upper = lessThanOrEqualTo(DATE_ONE, december(4));
+
+		assertQueryIds(and(lower, upper), "d2", "d3", "d4");
+		assertQueryIds(and(type, lower, upper, exclude), "d2", "d4");
+		assertQueryIds(and(type, and(upper, lower), exclude), "d2", "d4");
+		assertQueryIds(and(type, greaterThanOrEqualTo(DATE_ONE, december(4)),
+				lessThanOrEqualTo(DATE_ONE, december(2)), exclude));
+	}
+
+	private static Calendar december(int day) {
+		return GregorianCalendar.from(LocalDate.of(2026, 12, day).atStartOfDay(ZoneOffset.UTC));
+	}
+
+	@org.junit.Test
+	public void bindsBothStringBoundsWithoutNegation() throws Exception {
+		String insert = "INSERT INTO cts.tokens (coreTokenId, coreTokenType, coreTokenString01) VALUES (?, 'REST', ?)";
+		for (int i = 1; i <= 5; i++) {
+			session.execute(insert, "s" + i, "0" + i);
+		}
+
+		assertQueryIds(and(equalTo(TOKEN_TYPE, TokenType.REST), greaterThanOrEqualTo(STRING_ONE, "02"),
+				lessThanOrEqualTo(STRING_ONE, "04")), "s2", "s3", "s4");
+	}
+
+	private void assertQueryIds(QueryFilter<CoreTokenField> query, String... expected) throws Exception {
+		TokenFilter filter = new TokenFilterBuilder().returnAttribute(TOKEN_ID).withQuery(query).build();
+		assertEquals(List.of(expected), adapter.query(filter).stream()
+				.map(Token::getTokenId).sorted().collect(Collectors.toList()));
+		assertEquals(List.of(expected), adapter.partialQuery(filter).stream()
+				.map(token -> token.<String>getValue(TOKEN_ID)).sorted().collect(Collectors.toList()));
+	}
+
+	@org.junit.Test
+	public void negatedZeroPreservesMissingAndPopulatedIntegerFields() throws Exception {
+		String insert = "INSERT INTO cts.tokens (coreTokenId, coreTokenType, coreTokenInteger01) VALUES (?, 'PUSH', ?)";
+		session.execute(insert, "missing", null);
+		session.execute(insert, "zero", 0);
+		session.execute(insert, "positive", 42);
+		TokenFilter filter = new TokenFilterBuilder().returnAttribute(TOKEN_ID).returnAttribute(INTEGER_ONE)
+				.withQuery(and(equalTo(TOKEN_TYPE, TokenType.PUSH), not(equalTo(INTEGER_ONE, 0)))).build();
+
+		Map<String, Token> full = adapter.query(filter).stream()
+				.collect(Collectors.toMap(Token::getTokenId, Function.identity()));
+		assertEquals(Set.of("missing", "positive"), full.keySet());
+		assertNull(full.get("missing").getAttribute(INTEGER_ONE));
+		assertEquals(Integer.valueOf(42), full.get("positive").getAttribute(INTEGER_ONE));
+
+		Map<String, PartialToken> partial = adapter.partialQuery(filter).stream()
+				.collect(Collectors.toMap(token -> token.getValue(TOKEN_ID), Function.identity()));
+		assertEquals(Set.of("missing", "positive"), partial.keySet());
+		assertEquals(Set.of(TOKEN_ID), partial.get("missing").getFields());
+		assertEquals(Integer.valueOf(42), partial.get("positive").getValue(INTEGER_ONE));
 	}
 
 	@org.junit.Test

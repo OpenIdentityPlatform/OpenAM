@@ -12,7 +12,7 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  * Copyright 2019 Open Identity Platform Community.
- * Portions copyright 2025-2026 3A Systems LLC.
+ * Portions Copyright 2025-2026 3A Systems, LLC.
  */
 
 package org.openidentityplatform.openam.cassandra;
@@ -30,7 +30,6 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Map.Entry;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -63,7 +62,6 @@ import com.datastax.oss.driver.api.core.cql.BoundStatement;
 import com.datastax.oss.driver.api.core.cql.PreparedStatement;
 import com.datastax.oss.driver.api.core.cql.Row;
 import com.datastax.oss.driver.api.core.cql.SimpleStatement;
-import com.datastax.oss.driver.api.querybuilder.relation.Relation;
 import com.datastax.oss.driver.api.querybuilder.select.Select;
 import com.google.common.cache.Cache;
 import com.google.common.cache.CacheBuilder;
@@ -388,8 +386,11 @@ public class TokenStorageAdapter implements org.forgerock.openam.sm.datalayer.ap
 
 	private <T> Collection<T> executeQuery(TokenFilter query, Filter filter, Select select, Function<Row, T> convert)
 			throws DataLayerException, ExecutionException {
-		for (Relation clause : filter.clauses) {
-			select = select.where(clause);
+		Object[] values = new Object[filter.clauses.size()];
+		for (int i = 0; i < values.length; i++) {
+			Filter.Clause clause = filter.clauses.get(i);
+			select = select.where(clause.relation);
+			values[i] = clause.value;
 		}
 		if (filter.allowFilter()) {
 			select = select.allowFiltering();
@@ -399,19 +400,7 @@ public class TokenStorageAdapter implements org.forgerock.openam.sm.datalayer.ap
 		if (limit > 0 && filter.excludedColumns().isEmpty()) {
 			select = select.limit(limit);
 		}
-		BoundStatement statement = getPreparedStatement(select.build()).bind();
-		for (Entry<String, Object> entry : filter.field2value.entrySet()) {
-			Object value = entry.getValue();
-			if (value instanceof String) {
-				statement = statement.setString(entry.getKey(), (String) value);
-			} else if (value instanceof Integer) {
-				statement = statement.setInt(entry.getKey(), (Integer) value);
-			} else if (value instanceof Instant) {
-				statement = statement.setInstant(entry.getKey(), (Instant) value);
-			} else if (value instanceof ByteBuffer) {
-				statement = statement.setByteBuffer(entry.getKey(), (ByteBuffer) value);
-			}
-		}
+		BoundStatement statement = getPreparedStatement(select.build()).bind(values);
 		long timeout = query.getTimeLimit().to(TimeUnit.MILLISECONDS);
 		if (timeout > 0 && timeout <= Integer.MAX_VALUE) {
 			statement = statement.setTimeout(Duration.ofMillis(timeout));
@@ -448,7 +437,7 @@ public class TokenStorageAdapter implements org.forgerock.openam.sm.datalayer.ap
 				}
 			}
 			else if (CoreTokenFieldTypes.isInteger(field)) {
-				value = row.getInt(field.toString());
+				value = row.get(field.toString(), Integer.class);
 			}else if (CoreTokenFieldTypes.isString(field)) {
 				value = row.getString(field.toString());
 			}else {
@@ -474,7 +463,7 @@ public class TokenStorageAdapter implements org.forgerock.openam.sm.datalayer.ap
 			} else if (CoreTokenFieldTypes.isByteArray(field)) {
 				value = row.getByteBuffer(field.toString()).array();
 			}else if (CoreTokenFieldTypes.isInteger(field)) {
-				value = row.getInt(field.toString());
+				value = row.get(field.toString(), Integer.class);
 			}else if (CoreTokenFieldTypes.isString(field)) {
 				value = row.getString(field.toString());
 			}else {
