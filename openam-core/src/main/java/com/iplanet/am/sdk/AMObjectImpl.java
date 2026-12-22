@@ -25,7 +25,7 @@
  * $Id: AMObjectImpl.java,v 1.14 2009/11/20 23:52:51 ww203982 Exp $
  *
  * Portions Copyrighted 2011-2016 ForgeRock AS.
- * Portions Copyrighted 2026 3A Systems, LLC
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 
 package com.iplanet.am.sdk;
@@ -2035,13 +2035,14 @@ class AMObjectImpl implements AMObject {
     }
 
     protected String getSearchFilter(int objectType, String searchTempName) {
+        String orgDN;
         try {
-            return AMSearchFilterManager.getSearchFilter(objectType,
-                    getOrganizationDN(), searchTempName, false);
-        } catch (Exception ex) {
-            return AMSearchFilterManager.getGlobalSearchFilter(objectType,
-                    searchTempName);
+            orgDN = getOrganizationDN();
+        } catch (AMException | SSOException ex) {
+            return AMSearchFilterManager.getGlobalSearchFilter(objectType, searchTempName);
         }
+        // Template lookup already falls back to the root.
+        return AMSearchFilterManager.getSearchFilter(objectType, orgDN, searchTempName, false);
     }
 
     /**

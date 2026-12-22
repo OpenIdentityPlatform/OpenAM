@@ -124,6 +124,11 @@ public class AMSearchFilterManager {
                     .getDirectoryServices();
             filter = dsServices.getSearchFilterFromTemplate(objectType, orgDN,
                     searchTemplateName);
+            if (filter == null) {
+                String template = searchTemplateName == null ? "default" : searchTemplateName;
+                throw new IllegalStateException("No search filter for template " + template
+                        + " and object type " + objectType);
+            }
             searchfilterMap.put(cacheKey, filter);
         }
 

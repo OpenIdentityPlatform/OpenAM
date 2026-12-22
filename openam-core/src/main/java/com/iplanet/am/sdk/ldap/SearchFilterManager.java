@@ -141,63 +141,34 @@ public class SearchFilterManager {
 
     static String getSearchFilterFromTemplate(int objectType, String orgDN,
             String searchTemplateName) {
-        SearchTemplate searchTemp = null;
-        String filter;
+        String templateName = searchTemplateName == null ? getSearchTemplateName(objectType) : searchTemplateName;
+        if (templateName == null) {
+            debug.warning("SearchFilterManager.getSearchFilterFromTemplate(): Search template name is null. "
+                    + "Unable to retrieve search filter. Returning <empty> value.");
+            return "";
+        }
+
+        SearchTemplate template;
         try {
-            String searchTempName = ((searchTemplateName == null) ? 
-                    getSearchTemplateName(objectType) : searchTemplateName);
-
-            if (searchTempName == null) {
-                debug.warning("SearchFilterManager."
-                        + "getSearchFilterFromTemplate(): Search template name"
-                        + " is null. Unable to retrieve search filter. " 
-                        + "Returning <empty> value.");
-                return "";
-            }
-
-            TemplateManager mgr = TemplateManager.getTemplateManager();
-            Guid orgGuid = ((orgDN == null) ? null : new Guid(orgDN));
-            searchTemp = mgr.getSearchTemplate(searchTempName, orgGuid,
-                    TemplateManager.SCOPE_TOP);
-
-            // Get the Original search filter
-            // Check to see if the filter starts with "(" and ends with ")"
-            // In which case there is no need to add opening and closing braces.
-            // otherwise add the opening and closing braces.
-        } catch (UMSException ue) {
-            if (debug.messageEnabled()) {
-                debug.message("SearchFilterManager." + "getSearchFilterFrom" +
-                    "Template() Got Exception", ue);
-            }
+            Guid orgGuid = orgDN == null ? null : new Guid(orgDN);
+            template = TemplateManager.getTemplateManager().getSearchTemplate(
+                    templateName, orgGuid, TemplateManager.SCOPE_TOP);
+        } catch (UMSException e) {
+            throw new IllegalStateException("Unable to load search template " + templateName, e);
         }
-        if (searchTemp != null) {
-            filter = searchTemp.getSearchFilter();
-        } else {
-            // FIXME: Why do we need to make it objectclass=*, can't we send the
-            // default filter here?
-            filter = "(objectclass=*)";
+        if (template == null) {
+            throw new IllegalStateException("Search template not found: " + templateName);
         }
+
+        String filter = template.getSearchFilter();
         if (!filter.startsWith("(") || !filter.endsWith(")")) {
             filter = "(" + filter + ")";
         }
-
-        // Perform any required filter modifications that need to be cached
-        // filter = modifyFilter(filter, objectType);
-
         if (debug.messageEnabled()) {
-            if (searchTemp != null) {
-                debug.message("SearchFilterManager." + "getSearchFilterFrom" +
-                    "Template() SearchTemplate Name = " +
-                    searchTemp.getName() + ", objectType = " + objectType +
-                    ", orgDN = " + orgDN + ", Obtained Filter = " +
-                    searchTemp.getSearchFilter() + ", Modified Filter = " +
-                    filter);
-            } else {
-                debug.message("SearchFilterManager." + "getSearchFilterFrom" +
-                    "Template() Filter = " + filter);
-            }
+            debug.message("SearchFilterManager.getSearchFilterFromTemplate() SearchTemplate Name = "
+                    + template.getName() + ", objectType = " + objectType + ", orgDN = " + orgDN
+                    + ", Obtained Filter = " + template.getSearchFilter() + ", Modified Filter = " + filter);
         }
-
         return filter;
     }
 
