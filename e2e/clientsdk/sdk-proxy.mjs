@@ -108,6 +108,14 @@ export async function startSdkProxy(baseUrl, targetDn, rejectRead, identity) {
   const basePath = upstream.pathname.replace(/\/$/, "");
   const namingPath = basePath + "/namingservice";
   const smsPath = basePath + "/jaxrpc/SMSObjectIF";
+  const directoryPath = basePath + "/jaxrpc/DirectoryManagerIF";
+  const allowedEndpoints = [
+    namingPath,
+    basePath + "/authservice",
+    basePath + "/sessionservice",
+    smsPath,
+    directoryPath,
+  ].map(path => new URL(upstream.origin + path));
   const naming = [];
   const reads = [];
   const directory = [];
@@ -149,9 +157,9 @@ export async function startSdkProxy(baseUrl, targetDn, rejectRead, identity) {
         return;
       }
 
-      const url = new URL(request.url, upstream);
-      if (url.origin !== upstream.origin || !url.pathname.startsWith(basePath + "/")
-          || url.username || url.password) {
+      const requested = new URL(request.url, upstream);
+      const url = allowedEndpoints.find(endpoint => endpoint.href === requested.href);
+      if (!url) {
         response.writeHead(400).end();
         return;
       }
@@ -161,7 +169,7 @@ export async function startSdkProxy(baseUrl, targetDn, rejectRead, identity) {
         naming.push(observation);
       }
       const body = await messageBody(request);
-      if (identity && phase && request.method === "POST" && url.pathname === basePath + "/jaxrpc/DirectoryManagerIF") {
+      if (identity && phase && request.method === "POST" && url.pathname === directoryPath) {
         const call = directoryCall(body, identity, phase, session, userSessions.get("initial"));
         if (call) {
           observation = { method: request.method, path: url.pathname, ...call };
