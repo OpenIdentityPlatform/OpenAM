@@ -25,6 +25,7 @@ import java.io.StringReader;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.security.cert.X509Certificate;
+import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
@@ -160,21 +161,58 @@ public class SPSSOFederateTest {
             request.setAssertionConsumerServiceURL(LITERAL_ACS);
         }
         AuthnRequest received = receive(request, binding);
-        String destination = resolve(received, UPPER_HOST_ACS);
-        assertThat(destination).isEqualTo(UPPER_HOST_ACS);
-
+        SPSSODescriptorElement registered = descriptor(SAML2Constants.HTTP_POST, UPPER_HOST_ACS);
         SPSSODescriptorElement hosted = descriptor(SAML2Constants.HTTP_POST, PLAIN_ACS);
+        assertSignedPostResponse(received, registered, UPPER_HOST_ACS, hosted, PLAIN_ACS);
+    }
+
+    @DataProvider
+    public Object[][] competingAcsRequests() {
+        return new Object[][] {
+                {SAML2Constants.HTTP_POST, "?lang=", false},
+                {SAML2Constants.HTTP_REDIRECT, "?lang=", false},
+                {SAML2Constants.HTTP_POST, "?realm=one&lang=", false},
+                {SAML2Constants.HTTP_REDIRECT, "?realm=one&lang=", false},
+                {SAML2Constants.HTTP_POST, "?realm=one&lang=", true},
+                {SAML2Constants.HTTP_REDIRECT, "?realm=one&lang=", true}
+        };
+    }
+
+    @Test(dataProvider = "competingAcsRequests")
+    public void prefersHostCaseDifferenceOverQueryCaseDifference(String binding, String query, boolean legacy)
+            throws Exception {
+        String hostedPrefix = "https://sp.example.org/acs" + query;
+        String registeredPrefix = "https://SP.example.org/acs" + query;
+        SPSSODescriptorElement hosted = artifactAndDefaultPost(hostedPrefix);
+        SPSSODescriptorElement registered = artifactAndDefaultPost(registeredPrefix);
+        AuthnRequest request = createRequest(false, Map.of(), hosted);
+        if (legacy) {
+            request.setAssertionConsumerServiceURL(
+                    XMLUtils.escapeSpecialCharacters(request.getAssertionConsumerServiceURL()));
+        }
+        AuthnRequest received = receive(request, binding);
+        assertThat(received.getProtocolBinding()).isEqualTo(SAML2Constants.HTTP_POST);
+
+        assertSignedPostResponse(received, registered, registeredPrefix + "en", hosted, hostedPrefix + "en");
+        Collections.reverse(registered.getAssertionConsumerService());
+        assertSignedPostResponse(received, registered, registeredPrefix + "en", hosted, hostedPrefix + "en");
+    }
+
+    private static void assertSignedPostResponse(AuthnRequest request, SPSSODescriptorElement registered,
+            String expectedDestination, SPSSODescriptorElement hosted, String expectedRecipient) throws Exception {
+        String destination = resolve(request, registered, SAML2Constants.HTTP_POST);
+        assertThat(destination).isEqualTo(expectedDestination);
         AMKeyProvider keys = new AMKeyProvider();
         X509Certificate certificate = keys.getX509Certificate("defaultkey");
-        Response response = readSignedPostResponse(received, destination, keys, certificate, hosted);
-        assertThat(response.getDestination()).isEqualTo(UPPER_HOST_ACS);
+        Response response = readSignedPostResponse(request, destination, keys, certificate, hosted);
+        assertThat(response.getDestination()).isEqualTo(expectedDestination);
         Assertion assertion = (Assertion) response.getAssertion().get(0);
         assertThat(assertion.isSignatureValid(Set.of(certificate))).isTrue();
         SubjectConfirmation confirmation = (SubjectConfirmation) assertion.getSubject().getSubjectConfirmation().get(0);
         SubjectConfirmationData data = confirmation.getSubjectConfirmationData();
         assertThat(data.getInResponseTo()).isEqualTo(request.getID());
         SAML2Utils.validateRecipient(hosted, assertion.getID(), data);
-        assertThat(data.getRecipient()).isEqualTo(PLAIN_ACS);
+        assertThat(data.getRecipient()).isEqualTo(expectedRecipient);
     }
 
     @DataProvider
@@ -322,6 +360,15 @@ public class SPSSOFederateTest {
         return sp;
     }
 
+    private static SPSSODescriptorElement artifactAndDefaultPost(String prefix) throws Exception {
+        SPSSODescriptorElement sp = descriptor(SAML2Constants.HTTP_POST, prefix + "EN", prefix + "en");
+        AssertionConsumerServiceElement first = (AssertionConsumerServiceElement) sp.getAssertionConsumerService().get(0);
+        first.setBinding(SAML2Constants.HTTP_ARTIFACT);
+        first.setIsDefault(false);
+        ((AssertionConsumerServiceElement) sp.getAssertionConsumerService().get(1)).setIsDefault(true);
+        return sp;
+    }
+
     private static SPSSODescriptorElement descriptor(String binding, String... locations) throws Exception {
         StringBuilder endpoints = new StringBuilder();
         for (int i = 0; i < locations.length; i++) {
@@ -341,7 +388,11 @@ public class SPSSOFederateTest {
 
     private static AuthnRequest createRequest(boolean ecp, Map<String, List<String>> params, String location)
             throws Exception {
-        SPSSODescriptorElement sp = descriptor(ecp ? SAML2Constants.PAOS : SAML2Constants.HTTP_POST, location);
+        return createRequest(ecp, params, descriptor(ecp ? SAML2Constants.PAOS : SAML2Constants.HTTP_POST, location));
+    }
+
+    private static AuthnRequest createRequest(boolean ecp, Map<String, List<String>> params, SPSSODescriptorElement sp)
+            throws Exception {
         return withHostedSp(sp, () -> SPSSOFederate.createAuthnRequest(null, null, "/", SP,
                 ecp ? null : "urn:example:idp", params,
                 Map.of(SAML2Constants.INCLUDE_REQUESTED_AUTHN_CONTEXT, List.of("false")), List.of(),

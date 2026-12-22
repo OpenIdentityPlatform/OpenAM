@@ -2976,7 +2976,8 @@ public class IDPSSOUtil {
     }
 
     /**
-     * Prefer the exact DOM value, then the existing case-insensitive match.
+     * Prefer the exact DOM value, then a difference in hostname case only,
+     * then the existing case-insensitive comparison of the entire URL.
      * Older OpenAM SPs escaped the location before XML serialization. Prefer
      * an exact match of that escaped form over one that differs in host case.
      */
@@ -2984,6 +2985,7 @@ public class IDPSSOUtil {
             throws SAML2Exception {
         SPSSODescriptorElement sp = getSPSSODescriptor(realm, spEntityID, "IDPSSOUtil.findRegisteredACS: ");
         boolean mayBeEscaped = acsURL.indexOf('&') >= 0;
+        AssertionConsumerServiceElement hostMatch = null;
         AssertionConsumerServiceElement caseInsensitive = null;
         AssertionConsumerServiceElement legacy = null;
         AssertionConsumerServiceElement legacyHostMatch = null;
@@ -2993,10 +2995,16 @@ public class IDPSSOUtil {
             if (acsURL.equals(location)) {
                 return acs;
             }
-            if (caseInsensitive == null && acsURL.equalsIgnoreCase(location)) {
-                caseInsensitive = acs;
+            if (hostMatch != null) {
+                continue; // Only an exact match can take precedence now.
             }
-            if (mayBeEscaped && caseInsensitive == null && legacy == null) {
+            if (acsURL.equalsIgnoreCase(location)) {
+                if (differsOnlyInHostCase(acsURL, location)) {
+                    hostMatch = acs;
+                } else if (caseInsensitive == null) {
+                    caseInsensitive = acs;
+                }
+            } else if (mayBeEscaped && caseInsensitive == null && legacy == null) {
                 String escaped = XMLUtils.escapeSpecialCharacters(location);
                 if (acsURL.equals(escaped)) {
                     legacy = acs;
@@ -3004,6 +3012,9 @@ public class IDPSSOUtil {
                     legacyHostMatch = acs;
                 }
             }
+        }
+        if (hostMatch != null) {
+            return hostMatch;
         }
         if (caseInsensitive != null) {
             return caseInsensitive;
