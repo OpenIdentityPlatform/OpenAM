@@ -55,11 +55,29 @@ define([
 
     obj.login = function (params, successCallback, errorCallback) {
         var self = this;
-        const loginFailed = (reason, failureUrl) => {
+        // Polls can outlive the form that submitted them. Keep the view predicate out of AJAX options.
+        const isCurrentPoll = params && _.isFunction(params.isCurrentPoll) ? params.isCurrentPoll : null;
+        const options = isCurrentPoll ? _.omit(params, "isCurrentPoll") : params;
+        const isStalePoll = () => isCurrentPoll && !isCurrentPoll();
+        const loginFailed = (reason, failureUrl, failedStage) => {
+            if (isStalePoll()) {
+                return;
+            }
+            if (failedStage > 1) {
+                // re-render login form, sending back to the start of the process.
+                ViewManager.refresh();
+            }
             keepOnlyTheFailureUrlTheServerAnswered(failureUrl);
             errorCallback(reason);
         };
-        AuthNService.getRequirements(params).then(function (requirements) {
+
+        if (isStalePoll()) {
+            return;
+        }
+        AuthNService.getRequirements(options).then((requirements) => {
+            if (isStalePoll()) {
+                return;
+            }
             // populate the current set of requirements with the values we have from params
             var populatedRequirements = _.clone(requirements);
             _.each(requirements.callbacks, function (obj, i) {
@@ -68,11 +86,20 @@ define([
                 }
             });
 
-            AuthNService.submitRequirements(populatedRequirements, params).then(function (result) {
+            AuthNService.submitRequirements(populatedRequirements, options).then((result) => {
+                if (isStalePoll()) {
+                    return;
+                }
                 if (SessionToken.isAuthenticated(result)) {
                     obj.getLoggedUser(function (user) {
+                        if (isStalePoll()) {
+                            return;
+                        }
                         Configuration.setProperty("loggedUser", user);
                         self.setSuccessURL(result.tokenId, result.successUrl).then(function () {
+                            if (isStalePoll()) {
+                                return;
+                            }
                             successCallback(user);
                             AuthNService.resetProcess();
                         });
@@ -92,13 +119,7 @@ define([
                         location.href = href;
                     }
                 }
-            }, function (failedStage, errorMsg, failureUrl) {
-                if (failedStage > 1) {
-                    // re-render login form, sending back to the start of the process.
-                    ViewManager.refresh();
-                }
-                loginFailed(errorMsg, failureUrl);
-            });
+            }, (failedStage, errorMsg, failureUrl) => loginFailed(errorMsg, failureUrl, failedStage));
         });
     };
 

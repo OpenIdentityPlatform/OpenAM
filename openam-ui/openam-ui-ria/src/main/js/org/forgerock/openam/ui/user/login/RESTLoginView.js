@@ -232,6 +232,7 @@ define([
             view.pollingInProgress = true;
 
             EventManager.sendEvent(Constants.EVENT_LOGIN_REQUEST, {
+                isCurrentPoll: () => isCurrentAttempt(view, attempt),
                 suppressSpinner: true
             });
         }, Math.max(0, deadline - Date.now()));

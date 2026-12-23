@@ -66,7 +66,8 @@ async function holdResource(page, suffix) {
 async function installLoginProbe(page, {
     stage,
     waitTime = "240000",
-    beforeAuth
+    beforeAuth,
+    beforePoll
 } = {}) {
     let installed = false;
     let requirements;
@@ -191,6 +192,8 @@ async function installLoginProbe(page, {
                         output: [{ name: "waitTime", value: waitTime }]
                     }]
                 };
+            } else if (beforePoll) {
+                await beforePoll();
             }
 
             await route.fulfill({
@@ -521,6 +524,63 @@ test("does not poll after a required partial fails", async ({ page }) => {
         held.release();
     }
 });
+
+test("ignores a submitted poll that returns after navigation",
+    async ({ page }) => {
+        await page.clock.install();
+        let release;
+        const held = new Promise(resolve => {
+            release = resolve;
+        });
+
+        await installLoginProbe(page, {
+            stage: "AuthenticatorPush3",
+            waitTime: "10000",
+            beforePoll: () => held
+        });
+
+        try {
+            await page.goto(LOGIN, { waitUntil: "domcontentloaded" });
+            await expect(page.locator(".awaiting-response")).toBeVisible();
+
+            await page.evaluate(() => {
+                const service = window.require(
+                    "org/forgerock/openam/ui/user/services/AuthNService"
+                );
+                const submit = service.submitRequirements;
+                service.submitRequirements = function () {
+                    const result = submit.apply(this, arguments);
+                    window.loginProbe.submission = result;
+                    return result;
+                };
+            });
+
+            const submitted = page.waitForRequest(request =>
+                request.method() === "POST" &&
+                new URL(request.url()).pathname.endsWith("/authenticate")
+            );
+            await page.clock.fastForward(10001);
+            await submitted;
+
+            await page.evaluate(() => {
+                window.location.hash = "loggedOut/";
+            });
+            const link = page.locator("[data-return-to-login-page]");
+            await expect(link).toBeVisible();
+
+            release();
+            // RESTLoginHelper registered its continuation on this Deferred first.
+            await page.evaluate(() => window.loginProbe.submission.then(() => true));
+            await page.clock.fastForward(10001);
+
+            await expect(page).toHaveURL(/#loggedOut\/$/);
+            await expect(link).toBeVisible();
+            await expect(page.locator("form.login")).toHaveCount(0);
+            expect(await page.evaluate(() => window.loginProbe.polls)).toBe(1);
+        } finally {
+            release();
+        }
+    });
 
 test("preserves polling deadlines and the existing polling form",
     async ({ page }) => {
