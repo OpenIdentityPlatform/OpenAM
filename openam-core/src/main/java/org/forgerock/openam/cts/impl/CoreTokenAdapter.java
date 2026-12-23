@@ -12,7 +12,7 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  * Copyright 2013-2016 ForgeRock AS.
- * Portions copyright 2025 3A Systems LLC.
+ * Portions Copyright 2025-2026 3A Systems, LLC.
  */
 package org.forgerock.openam.cts.impl;
 
@@ -211,6 +211,10 @@ public class CoreTokenAdapter {
             Collection<PartialToken> results = new ArrayList<>();
             if (filter.getReturnFields().contains(CoreTokenField.BLOB)) {
                 for (PartialToken p : partialTokens) {
+                    if (!p.getFields().contains(CoreTokenField.BLOB)) {
+                        results.add(p);
+                        continue;
+                    }
                     try {
                         byte[] value = p.getValue(CoreTokenField.BLOB);
                         results.add(new PartialToken(p, CoreTokenField.BLOB, strategy.reverse(value)));

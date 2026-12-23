@@ -479,7 +479,10 @@ public class TokenStorageAdapter implements org.forgerock.openam.sm.datalayer.ap
 					((Calendar) value).setTimeInMillis(Date.from(d).getTime());
 				}
 			} else if (CoreTokenFieldTypes.isByteArray(field)) {
-				value = row.getByteBuffer(field.toString()).array();
+				final ByteBuffer bytes = row.getByteBuffer(field.toString());
+				if (bytes != null) {
+					value = bytes.array();
+				}
 			}else if (CoreTokenFieldTypes.isInteger(field)) {
 				value = row.get(field.toString(), Integer.class);
 			}else if (CoreTokenFieldTypes.isString(field)) {
