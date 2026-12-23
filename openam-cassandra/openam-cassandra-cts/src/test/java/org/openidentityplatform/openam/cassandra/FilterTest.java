@@ -75,6 +75,24 @@ public class FilterTest extends GuiceTestCase {
     }
 
     @Test
+    public void onlyPositiveUserEqualitySelectsTheUserPartition() {
+        QueryFilterVisitor visitor = new QueryFilterVisitor();
+        Filter filter = and(user, not(issuer)).accept(visitor, null);
+        assertEquals("coreTokenUserId", filter.getTable());
+        assertFalse(filter.allowFilter());
+        assertEquals("tokens", not(user).accept(visitor, null).getTable());
+        assertEquals("tokens", and(type, not(issuer)).accept(visitor, null).getTable());
+    }
+
+    @Test
+    public void rejectsNegationOfAnythingOtherThanEquality() {
+        QueryFilterVisitor visitor = new QueryFilterVisitor();
+        assertThrows(UnsupportedOperationException.class, () -> not(and(user, issuer)).accept(visitor, null));
+        assertThrows(UnsupportedOperationException.class, () -> not(greaterThan(STRING_ONE, "a")).accept(visitor, null));
+        assertThrows(UnsupportedOperationException.class, () -> not(contains(STRING_ONE, "a")).accept(visitor, null));
+    }
+
+    @Test
     public void keepsBaseTableForOtherCompoundQueries() {
         QueryFilterVisitor visitor = new QueryFilterVisitor();
         assertEquals("tokens", and(type, issuer).accept(visitor, null).getTable());

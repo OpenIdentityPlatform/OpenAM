@@ -15,22 +15,55 @@
  * Portions Copyright 2026 3A Systems, LLC.
  */
 
+import static org.forgerock.openam.tokens.CoreTokenField.DATE_ONE;
+import static org.forgerock.openam.tokens.CoreTokenField.INTEGER_ONE;
+import static org.forgerock.openam.tokens.CoreTokenField.STRING_ONE;
+import static org.forgerock.openam.tokens.CoreTokenField.TOKEN_ID;
+import static org.forgerock.openam.tokens.CoreTokenField.TOKEN_TYPE;
+import static org.forgerock.openam.tokens.CoreTokenField.USER_ID;
+import static org.forgerock.util.query.QueryFilter.and;
+import static org.forgerock.util.query.QueryFilter.equalTo;
+import static org.forgerock.util.query.QueryFilter.greaterThanOrEqualTo;
+import static org.forgerock.util.query.QueryFilter.lessThanOrEqualTo;
+import static org.forgerock.util.query.QueryFilter.not;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Paths;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.Calendar;
+import java.util.Collection;
+import java.util.GregorianCalendar;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
+import org.forgerock.guice.core.GuiceTestCase;
+import org.forgerock.openam.cts.api.filter.TokenFilter;
+import org.forgerock.openam.cts.api.filter.TokenFilterBuilder;
 import org.forgerock.openam.cts.api.tokens.Token;
 import org.forgerock.openam.sm.datalayer.api.ConnectionFactory;
+import org.forgerock.openam.sm.datalayer.api.query.PartialToken;
+import org.forgerock.openam.tokens.CoreTokenField;
 import org.forgerock.openam.tokens.TokenType;
 import org.forgerock.util.Options;
+import org.forgerock.util.query.QueryFilter;
+import org.junit.After;
 import org.junit.AfterClass;
+import org.junit.Before;
 import org.junit.BeforeClass;
 import org.openidentityplatform.openam.cassandra.DataLayerConfiguration;
 import org.openidentityplatform.openam.cassandra.TokenStorageAdapter;
@@ -38,32 +71,190 @@ import org.openidentityplatform.openam.cassandra.embedded.Server;
 
 import com.datastax.oss.driver.api.core.CqlSession;
 import com.datastax.oss.driver.api.core.cql.Row;
+import com.google.inject.Binder;
 import com.iplanet.am.util.SystemProperties;
 
-public class Test {
+public class Test extends GuiceTestCase {
 
-	static Server cassandra;
+	private static Server cassandra;
+	private static CqlSession session;
+	private TokenStorageAdapter adapter;
+	private final DataLayerConfiguration configuration = mock(DataLayerConfiguration.class);
+
+	@Override
+	public void configure(Binder binder) {
+		binder.bind(DataLayerConfiguration.class).toInstance(configuration);
+	}
+
+	@Before
+	public void setUp() throws Exception {
+		setupGuiceModules();
+		when(configuration.getKeySpace()).thenReturn("cts");
+		when(configuration.getTableName()).thenReturn("tokens");
+		@SuppressWarnings("unchecked")
+		ConnectionFactory<CqlSession> factory = mock(ConnectionFactory.class);
+		when(factory.create()).thenReturn(session);
+		adapter = new TokenStorageAdapter(configuration, factory);
+	}
+
+	@After
+	public void tearDown() throws Exception {
+		teardownGuiceModules();
+	}
 	
 	@BeforeClass
-	public static void init() {
+	public static void init() throws IOException {
 		assumeTrue("This test requires the embedded Cassandra server",
 				SystemProperties.get("datastax-java-driver.basic.load-balancing-policy.local-datacenter") == null
 						&& SystemProperties.get("datastax-java-driver.basic.contact-points.0") == null);
+		// Keep records from previous runs out of queries on the whole tokens table.
+		Files.createDirectories(Paths.get("target"));
+		System.setProperty("cassandra.storagedir",
+				Files.createTempDirectory(Paths.get("target"), "cts-test").toAbsolutePath().toString());
 		System.setProperty("datastax-java-driver.advanced.auth-provider.class","PlainTextAuthProvider");
 		System.setProperty("datastax-java-driver.advanced.auth-provider.username","cassandra");
 		System.setProperty("datastax-java-driver.advanced.auth-provider.password","cassandra");
 		System.setProperty(Server.class.getPackage().getName()+".import","schema.cqlsh");
 		cassandra = new Server();
 		cassandra.run();
+		session = CqlSession.builder().build();
 	}
 	
 	@AfterClass
 	public static void destroy() {
+		if (session != null) {
+			session.close();
+		}
 		if (cassandra != null) {
 			cassandra.close();
 		}
 	}
 	
+	@org.junit.Test
+	public void negatedEqualityPreservesTokenTypeAndRequestedFields() throws Exception {
+		String insert = "INSERT INTO cts.tokens (coreTokenId, coreTokenType, coreTokenString01) VALUES (?, ?, ?)";
+		session.execute(insert, "sts-01", "STS", "01");
+		session.execute(insert, "sts-02", "STS", "02");
+		session.execute(insert, "session-02", "SESSION", "02");
+		TokenFilter filter = new TokenFilterBuilder().returnAttribute(TOKEN_ID)
+				.withQuery(and(equalTo(TOKEN_TYPE, TokenType.STS), not(equalTo(STRING_ONE, "01"))))
+				.build();
+
+		Collection<PartialToken> partial = adapter.partialQuery(filter);
+		assertEquals(1, partial.size());
+		PartialToken result = partial.iterator().next();
+		assertEquals("sts-02", result.getValue(TOKEN_ID));
+		assertEquals(Set.of(TOKEN_ID), result.getFields());
+
+		Collection<Token> full = adapter.query(filter);
+		assertEquals(1, full.size());
+		assertEquals("sts-02", full.iterator().next().getTokenId());
+	}
+
+	@org.junit.Test
+	public void bindsBothDateBoundsRegardlessOfOrder() throws Exception {
+		String insert = "INSERT INTO cts.tokens (coreTokenId, coreTokenType, coreTokenDate01, coreTokenString01)"
+				+ " VALUES (?, 'SAML2', ?, ?)";
+		for (int day = 1; day <= 5; day++) {
+			session.execute(insert, "d" + day, december(day).toInstant(), "0" + day);
+		}
+		QueryFilter<CoreTokenField> type = equalTo(TOKEN_TYPE, TokenType.SAML2);
+		QueryFilter<CoreTokenField> exclude = not(equalTo(STRING_ONE, "03"));
+		QueryFilter<CoreTokenField> lower = greaterThanOrEqualTo(DATE_ONE, december(2));
+		QueryFilter<CoreTokenField> upper = lessThanOrEqualTo(DATE_ONE, december(4));
+
+		assertQueryIds(and(lower, upper), "d2", "d3", "d4");
+		assertQueryIds(and(type, lower, upper, exclude), "d2", "d4");
+		assertQueryIds(and(type, and(upper, lower), exclude), "d2", "d4");
+		assertQueryIds(and(type, greaterThanOrEqualTo(DATE_ONE, december(4)),
+				lessThanOrEqualTo(DATE_ONE, december(2)), exclude));
+	}
+
+	private static Calendar december(int day) {
+		return GregorianCalendar.from(LocalDate.of(2026, 12, day).atStartOfDay(ZoneOffset.UTC));
+	}
+
+	@org.junit.Test
+	public void bindsBothStringBoundsWithoutNegation() throws Exception {
+		String insert = "INSERT INTO cts.tokens (coreTokenId, coreTokenType, coreTokenString01) VALUES (?, 'REST', ?)";
+		for (int i = 1; i <= 5; i++) {
+			session.execute(insert, "s" + i, "0" + i);
+		}
+
+		assertQueryIds(and(equalTo(TOKEN_TYPE, TokenType.REST), greaterThanOrEqualTo(STRING_ONE, "02"),
+				lessThanOrEqualTo(STRING_ONE, "04")), "s2", "s3", "s4");
+	}
+
+	private void assertQueryIds(QueryFilter<CoreTokenField> query, String... expected) throws Exception {
+		TokenFilter filter = new TokenFilterBuilder().returnAttribute(TOKEN_ID).withQuery(query).build();
+		assertEquals(List.of(expected), adapter.query(filter).stream()
+				.map(Token::getTokenId).sorted().collect(Collectors.toList()));
+		assertEquals(List.of(expected), adapter.partialQuery(filter).stream()
+				.map(token -> token.<String>getValue(TOKEN_ID)).sorted().collect(Collectors.toList()));
+	}
+
+	@org.junit.Test
+	public void negatedZeroPreservesMissingAndPopulatedIntegerFields() throws Exception {
+		String insert = "INSERT INTO cts.tokens (coreTokenId, coreTokenType, coreTokenInteger01) VALUES (?, 'PUSH', ?)";
+		session.execute(insert, "missing", null);
+		session.execute(insert, "zero", 0);
+		session.execute(insert, "positive", 42);
+		TokenFilter filter = new TokenFilterBuilder().returnAttribute(TOKEN_ID).returnAttribute(INTEGER_ONE)
+				.withQuery(and(equalTo(TOKEN_TYPE, TokenType.PUSH), not(equalTo(INTEGER_ONE, 0)))).build();
+
+		Map<String, Token> full = adapter.query(filter).stream()
+				.collect(Collectors.toMap(Token::getTokenId, Function.identity()));
+		assertEquals(Set.of("missing", "positive"), full.keySet());
+		assertNull(full.get("missing").getAttribute(INTEGER_ONE));
+		assertEquals(Integer.valueOf(42), full.get("positive").getAttribute(INTEGER_ONE));
+
+		Map<String, PartialToken> partial = adapter.partialQuery(filter).stream()
+				.collect(Collectors.toMap(token -> token.getValue(TOKEN_ID), Function.identity()));
+		assertEquals(Set.of("missing", "positive"), partial.keySet());
+		assertEquals(Set.of(TOKEN_ID), partial.get("missing").getFields());
+		assertEquals(Integer.valueOf(42), partial.get("positive").getValue(INTEGER_ONE));
+	}
+
+	@org.junit.Test
+	public void limitsMatchesAfterSkippingExcludedValuesInUserPartition() throws Exception {
+		// The user view orders rows by token ID within a partition.
+		String insert = "INSERT INTO cts.tokens (coreTokenId, coreTokenType, coreTokenUserId, coreTokenString01)"
+				+ " VALUES (?, 'GENERIC', 'demo', ?)";
+		session.execute(insert, "id-1", "a");
+		session.execute(insert, "id-2", "b");
+		session.execute(insert, "id-3", null);
+		session.execute(insert, "id-4", "c");
+		TokenFilter filter = new TokenFilterBuilder().returnAttribute(TOKEN_ID).withSizeLimit(1)
+				.withQuery(and(equalTo(USER_ID, "demo"),
+						and(not(equalTo(STRING_ONE, "a")), not(equalTo(STRING_ONE, "b")))))
+				.build();
+
+		Collection<Token> full = adapter.query(filter);
+		assertEquals(1, full.size());
+		assertEquals("id-3", full.iterator().next().getTokenId());
+		Collection<PartialToken> partial = adapter.partialQuery(filter);
+		assertEquals(1, partial.size());
+		assertEquals("id-3", partial.iterator().next().getValue(TOKEN_ID));
+	}
+
+	@org.junit.Test
+	public void negatedTokenTypeDoesNotTriggerTheBlacklistShortcut() throws Exception {
+		session.execute("INSERT INTO cts.tokens (coreTokenId, coreTokenType) VALUES ('ordinary', 'GENERIC')");
+		session.execute("INSERT INTO cts.tokens (coreTokenId, coreTokenType) VALUES ('excluded', 'OAUTH_BLACKLIST')");
+		TokenFilter filter = new TokenFilterBuilder().returnAttribute(TOKEN_ID)
+				.withQuery(not(equalTo(TOKEN_TYPE, TokenType.OAUTH_BLACKLIST))).build();
+
+		Set<String> ids = adapter.partialQuery(filter).stream()
+				.map(token -> token.<String>getValue(TOKEN_ID)).collect(Collectors.toSet());
+		assertTrue(ids.contains("ordinary"));
+		assertFalse(ids.contains("excluded"));
+
+		TokenFilter positive = new TokenFilterBuilder().returnAttribute(TOKEN_ID)
+				.withQuery(and(equalTo(TOKEN_TYPE, TokenType.OAUTH_BLACKLIST), not(equalTo(STRING_ONE, "a"))))
+				.build();
+		assertTrue(adapter.partialQuery(positive).isEmpty());
+	}
+
 	@org.junit.Test
 	public void createsTokenNearLegacyExpirationLimit() throws Exception {
 		Instant expiry = Instant.parse("2038-01-19T03:13:00Z");
@@ -74,23 +265,15 @@ public class Test {
 		Token token = new Token(UUID.randomUUID().toString(), TokenType.OAUTH);
 		token.setExpiryTimestamp(deadline);
 
-		try (CqlSession session = CqlSession.builder().build()) {
-			DataLayerConfiguration configuration = mock(DataLayerConfiguration.class);
-			when(configuration.getKeySpace()).thenReturn("cts");
-			when(configuration.getTableName()).thenReturn("tokens");
-			@SuppressWarnings("unchecked")
-			ConnectionFactory<CqlSession> factory = mock(ConnectionFactory.class);
-			when(factory.create()).thenReturn(session);
-			new TokenStorageAdapter(configuration, factory).create(token, Options.defaultOptions());
+		adapter.create(token, Options.defaultOptions());
 
-			Row row = session.execute("SELECT coretokenexpirationdate, ttl(coretokenexpirationdate) AS remaining_ttl, "
-					+ "toTimestamp(now()) AS read_at FROM cts.tokens WHERE coretokenid = ?", token.getTokenId()).one();
-			assertNotNull("Cassandra must persist the token", row);
-			assertEquals(expiry, row.getInstant("coretokenexpirationdate"));
-			Instant rowExpiry = Instant.ofEpochSecond(row.getInstant("read_at").getEpochSecond()
-					+ row.getInt("remaining_ttl"));
-			assertTrue("Row must outlive the token expiry: " + rowExpiry, !rowExpiry.isBefore(expiry));
-			assertTrue("Row must expire by Cassandra's limit: " + rowExpiry, !rowExpiry.isAfter(limit));
-		}
+		Row row = session.execute("SELECT coretokenexpirationdate, ttl(coretokenexpirationdate) AS remaining_ttl, "
+				+ "toTimestamp(now()) AS read_at FROM cts.tokens WHERE coretokenid = ?", token.getTokenId()).one();
+		assertNotNull("Cassandra must persist the token", row);
+		assertEquals(expiry, row.getInstant("coretokenexpirationdate"));
+		Instant rowExpiry = Instant.ofEpochSecond(row.getInstant("read_at").getEpochSecond()
+				+ row.getInt("remaining_ttl"));
+		assertTrue("Row must outlive the token expiry: " + rowExpiry, !rowExpiry.isBefore(expiry));
+		assertTrue("Row must expire by Cassandra's limit: " + rowExpiry, !rowExpiry.isAfter(limit));
 	}
 }

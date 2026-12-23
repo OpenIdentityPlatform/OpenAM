@@ -19,8 +19,8 @@ package org.openidentityplatform.openam.cassandra;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
-import java.util.TreeMap;
+import java.util.Set;
+import java.util.TreeSet;
 
 import jakarta.inject.Inject;
 
@@ -28,15 +28,35 @@ import org.apache.commons.lang3.Strings;
 import org.forgerock.guice.core.InjectorHolder;
 import org.forgerock.openam.tokens.CoreTokenField;
 
-import com.datastax.oss.driver.api.core.CqlIdentifier;
+import com.datastax.oss.driver.api.core.cql.Row;
 import com.datastax.oss.driver.api.querybuilder.relation.Relation;
-import com.datastax.oss.driver.internal.querybuilder.relation.DefaultColumnRelationBuilder;
+import com.google.common.collect.HashMultimap;
+import com.google.common.collect.SetMultimap;
 
-import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.*;
+import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.bindMarker;
 
 public class Filter {
+	// Each occurrence of a column has its own positional marker, even in a nested AND.
+	static final class Clause {
+		final Relation relation;
+		final Object value;
+
+		Clause(String name, String operator, Object value) {
+			this.relation = Relation.column(name).build(operator, bindMarker());
+			this.value = value;
+		}
+
+		@Override
+		public String toString() {
+			return relation.toString();
+		}
+	}
+
 	final DataLayerConfiguration dataLayerConfiguration;
+	final List<Clause> clauses = new ArrayList<>();
+	private final Set<String> fields = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
 	private boolean hasUserIdEquality;
+	private final SetMultimap<String, Object> excludedValues = HashMultimap.create();
 
 	
 	@Inject
@@ -50,18 +70,16 @@ public class Filter {
 		return "Filter [clauses=" + clauses + "]";
 	}
 
-	public Map<String,Object> field2value= new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
-	public List<Relation> clauses= new ArrayList<>();
 	public String getTable() {
 		// The user view contains all token columns and partitions by user ID. Prefer the base key if supplied.
-		if (hasUserIdEquality && !field2value.containsKey(CoreTokenField.TOKEN_ID.toString())) {
+		if (hasUserIdEquality && !fields.contains(CoreTokenField.TOKEN_ID.toString())) {
 			return CoreTokenField.USER_ID.toString();
 		}
-		if (field2value.size()==1) {
-			for (String field : field2value.keySet()) {
-				if (!Strings.CI.equals("coreTokenId", field) && !Strings.CI.equals("coreTokenString13", field)) {
-					return field;
-				}
+		// A range on one column still has two predicates and needs the base table.
+		if (clauses.size() == 1 && excludedValues.isEmpty()) {
+			String field = fields.iterator().next();
+			if (!Strings.CI.equals("coreTokenId", field) && !Strings.CI.equals("coreTokenString13", field)) {
+				return field;
 			}
 		}
 		return dataLayerConfiguration.getTableName();
@@ -69,52 +87,66 @@ public class Filter {
 	
 	public Boolean allowFilter() {
 		// Additional predicates such as token type filter non-key columns within the user partition.
-		return field2value.size() > 1 || Strings.CI.equals(getTable(), dataLayerConfiguration.getTableName());
+		return fields.size() > 1 || Strings.CI.equals(getTable(), dataLayerConfiguration.getTableName());
 	}
 	
 	public static Filter and(List<Filter> filters) {
 		final Filter res=InjectorHolder.getInstance(Filter.class);
 		for (Filter filter : filters) {
 			res.clauses.addAll(filter.clauses);
-			res.field2value.putAll(filter.field2value);
+			res.fields.addAll(filter.fields);
 			res.hasUserIdEquality |= filter.hasUserIdEquality;
+			res.excludedValues.putAll(filter.excludedValues);
 		}
 		return res;
 	}
 	
+	private static Filter comparison(String name, String operator, Object value) {
+		Filter filter = InjectorHolder.getInstance(Filter.class);
+		filter.fields.add(name);
+		filter.clauses.add(new Clause(name, operator, value));
+		return filter;
+	}
+
 	public static Filter equality(String name, Object value) {
-		final Filter res=InjectorHolder.getInstance(Filter.class); 
-		res.field2value.put(name, value);
-		res.hasUserIdEquality = CoreTokenField.USER_ID.toString().equalsIgnoreCase(name);
-		res.clauses.add(new DefaultColumnRelationBuilder(CqlIdentifier.fromCql(name)).build("=", bindMarker(name))); 
-		return res; 
+		Filter filter = comparison(name, "=", value);
+		filter.hasUserIdEquality = CoreTokenField.USER_ID.toString().equalsIgnoreCase(name);
+		return filter;
 	}
 	
+	static Filter notEqual(String name, Object value) {
+		Filter filter = InjectorHolder.getInstance(Filter.class);
+		filter.excludedValues.put(name, value);
+		return filter;
+	}
+
+	Set<String> excludedColumns() {
+		return excludedValues.keySet();
+	}
+
+	boolean excludes(Row row) {
+		for (String column : excludedValues.keySet()) {
+			// getObject preserves null for absent fields, including integers with no value.
+			if (excludedValues.containsEntry(column, row.getObject(column))) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	public static Filter greaterThan(String name, Object value) {
-		final Filter res=InjectorHolder.getInstance(Filter.class);
-		res.field2value.put(name, value);
-		res.clauses.add(new DefaultColumnRelationBuilder(CqlIdentifier.fromCql(name)).build(">", bindMarker(name))); 
-		return res;
+		return comparison(name, ">", value);
 	}
 	
 	public static Filter greaterOrEqual(String name, Object value) {
-		final Filter res=InjectorHolder.getInstance(Filter.class);
-		res.field2value.put(name, value);
-		res.clauses.add(new DefaultColumnRelationBuilder(CqlIdentifier.fromCql(name)).build(">=", bindMarker(name))); 
-		return res;
+		return comparison(name, ">=", value);
 	}
 	
 	public static Filter lessThan(String name, Object value) {
-		final Filter res=InjectorHolder.getInstance(Filter.class);
-		res.field2value.put(name, value);
-		res.clauses.add(new DefaultColumnRelationBuilder(CqlIdentifier.fromCql(name)).build("<", bindMarker(name))); 
-		return res;
+		return comparison(name, "<", value);
 	}
 	
 	public static Filter lessOrEqual(String name, Object value) {
-		final Filter res=InjectorHolder.getInstance(Filter.class);
-		res.field2value.put(name, value);
-		res.clauses.add(new DefaultColumnRelationBuilder(CqlIdentifier.fromCql(name)).build("<=", bindMarker(name))); 
-		return res;
+		return comparison(name, "<=", value);
 	}
 }
