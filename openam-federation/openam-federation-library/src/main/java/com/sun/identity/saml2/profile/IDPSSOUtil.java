@@ -26,7 +26,7 @@
  *
  * Portions Copyrighted 2010-2016 ForgeRock AS.
  * Portions Copyrighted 2013 Nomura Research Institute, Ltd
- * Portions Copyrighted 2025-2026 3A Systems LLC.
+ * Portions Copyright 2025-2026 3A Systems, LLC.
  * Portions Copyrighted 2025 OSSTech Corporation
  */
 
@@ -114,6 +114,8 @@ import org.forgerock.openam.utils.StringUtils;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.PrintWriter;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.security.PrivateKey;
 import java.util.LinkedHashSet;
 import java.util.logging.Level;
@@ -124,6 +126,7 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -1640,12 +1643,7 @@ public class IDPSSOUtil {
                     userName);
         }
 
-        String inResponseTo = null;
-        if (authnReq != null) {
-            inResponseTo = authnReq.getID();
-        }
-        SubjectConfirmation sc = getSubjectConfirmation(
-                inResponseTo, acsURL, effectiveTime);
+        SubjectConfirmation sc = getSubjectConfirmation(authnReq, acsURL, effectiveTime);
         if (sc == null) {
             SAML2Utils.debug.error(classMethod +
                     "Unable to get subject confirmation");
@@ -1664,14 +1662,14 @@ public class IDPSSOUtil {
     /**
      * Returns a <code>SAML SubjectConfirmation</code> object
      *
-     * @param inResponseTo  the request id of the <code>AuthnRequest</code>
+     * @param authnReq      the SP's request, or null for unsolicited SSO
      * @param acsURL        the <code>ACS</code> service <code>url</code>
      * @param effectiveTime the effective time of the assertion
      * @return the <code>SAML SubjectConfirmation</code> object
      * @throws SAML2Exception if the operation is not successful
      */
-    private static SubjectConfirmation getSubjectConfirmation(
-            String inResponseTo, String acsURL, int effectiveTime)
+    static SubjectConfirmation getSubjectConfirmation(
+            AuthnRequest authnReq, String acsURL, int effectiveTime)
             throws SAML2Exception {
 
         SubjectConfirmation sc = AssertionFactory.getInstance().
@@ -1682,10 +1680,10 @@ public class IDPSSOUtil {
         SubjectConfirmationData scd = AssertionFactory.getInstance().
                 createSubjectConfirmationData();
 
-        scd.setRecipient(XMLUtils.escapeSpecialCharacters(acsURL));
-
-        if (inResponseTo != null) {
-            scd.setInResponseTo(inResponseTo);
+        String requested = authnReq == null ? null : authnReq.getAssertionConsumerServiceURL();
+        scd.setRecipient(escapedRecipient(requested, acsURL));
+        if (authnReq != null) {
+            scd.setInResponseTo(authnReq.getID());
         }
 
         Date date = newDate();
@@ -1694,6 +1692,20 @@ public class IDPSSOUtil {
         sc.setSubjectConfirmationData(scd);
 
         return sc;
+    }
+
+    // The SP compares Recipient exactly with its own ACS. Keep its hostname case
+    // only when every other component matches the selected metadata location.
+    private static String escapedRecipient(String requested, String location) {
+        String escaped = XMLUtils.escapeSpecialCharacters(location);
+        if (requested == null || requested.equals(location)) {
+            return escaped;
+        }
+        if (differsOnlyInHostCase(requested, location)) {
+            return XMLUtils.escapeSpecialCharacters(requested);
+        }
+        // Older SPs already escaped the URL once before request serialization.
+        return differsOnlyInHostCase(requested, escaped) ? requested : escaped;
     }
 
 
@@ -1824,13 +1836,14 @@ public class IDPSSOUtil {
             }
             binding = returnedBinding.toString();
         } else {
-            if (isACSurlValidInMetadataSP(acsURL, spEntityID, realm)) {
-                if (binding == null || binding.isEmpty()) {
-                    binding = getBindingForAcsUrl(spEntityID, realm, acsURL);
-                }
-            } else {
+            AssertionConsumerServiceElement acs = findRegisteredACS(acsURL, spEntityID, realm);
+            if (acs == null) {
                 String[] args = {acsURL, spEntityID};
                 throw new SAML2Exception("libSAML2", "invalidAssertionConsumerServiceURL", args);
+            }
+            acsURL = acs.getLocation();
+            if (binding == null || binding.isEmpty()) {
+                binding = acs.getBinding();
             }
         }
         rBinding.append(binding);
@@ -2963,39 +2976,70 @@ public class IDPSSOUtil {
     }
 
     /**
-     * Validates if the Assertion Consumer Service URL acsURL exists in the
-     * metadata of the Service Provider spEntityID
-     *
-     * @param acsURL     the assertion consumer service <code>URL</code>
-     * @param spEntityID the entity id of the service provider
-     * @param realm      the realm name of the identity provider
-     * @return true if the assertion consumer service URL was found
-     *         false otherwise
+     * Prefer the exact DOM value, then a difference in hostname case only,
+     * then the existing case-insensitive comparison of the entire URL.
+     * Older OpenAM SPs escaped the location before XML serialization. Prefer
+     * an exact match of that escaped form over one that differs in host case.
      */
-    private static boolean isACSurlValidInMetadataSP(String acsURL,
-                                                     String spEntityID, String realm)
+    private static AssertionConsumerServiceElement findRegisteredACS(String acsURL, String spEntityID, String realm)
             throws SAML2Exception {
-
-        boolean isValidACSurl = false;
-        String classMethod = "IDPSSOUtil.isACSurlValidInMetadataSP: ";
-        SPSSODescriptorElement spSSODescriptorElement = getSPSSODescriptor(
-                realm, spEntityID, classMethod);
-
-        List acsList = spSSODescriptorElement.getAssertionConsumerService();
-        AssertionConsumerServiceElement acs = null;
-
-        for (int i = 0; i < acsList.size(); i++) {
-            acs = (AssertionConsumerServiceElement) acsList.get(i);
-            String acsInMeta = acs.getLocation();
-            if (acsInMeta.equalsIgnoreCase(acsURL)) {
-                isValidACSurl = true;
-                SAML2Utils.debug.message(classMethod + " acsURL=" + acsURL +
-                        "Found in the metadata");
-                break;
+        SPSSODescriptorElement sp = getSPSSODescriptor(realm, spEntityID, "IDPSSOUtil.findRegisteredACS: ");
+        boolean mayBeEscaped = acsURL.indexOf('&') >= 0;
+        AssertionConsumerServiceElement hostMatch = null;
+        AssertionConsumerServiceElement caseInsensitive = null;
+        AssertionConsumerServiceElement legacy = null;
+        AssertionConsumerServiceElement legacyHostMatch = null;
+        for (Object endpoint : sp.getAssertionConsumerService()) {
+            AssertionConsumerServiceElement acs = (AssertionConsumerServiceElement) endpoint;
+            String location = acs.getLocation();
+            if (acsURL.equals(location)) {
+                return acs;
+            }
+            if (hostMatch != null) {
+                continue; // Only an exact match can take precedence now.
+            }
+            if (acsURL.equalsIgnoreCase(location)) {
+                if (differsOnlyInHostCase(acsURL, location)) {
+                    hostMatch = acs;
+                } else if (caseInsensitive == null) {
+                    caseInsensitive = acs;
+                }
+            } else if (mayBeEscaped && caseInsensitive == null && legacy == null) {
+                String escaped = XMLUtils.escapeSpecialCharacters(location);
+                if (acsURL.equals(escaped)) {
+                    legacy = acs;
+                } else if (legacyHostMatch == null && differsOnlyInHostCase(acsURL, escaped)) {
+                    legacyHostMatch = acs;
+                }
             }
         }
+        if (hostMatch != null) {
+            return hostMatch;
+        }
+        if (caseInsensitive != null) {
+            return caseInsensitive;
+        }
+        return legacy != null ? legacy : legacyHostMatch;
+    }
 
-        return isValidACSurl;
+    private static boolean differsOnlyInHostCase(String requested, String location) {
+        // Require identical spelling (including the port) except for case, then
+        // check the raw components outside the host to preserve XML entities and percent escapes.
+        if (!requested.equalsIgnoreCase(location)) {
+            return false;
+        }
+        try {
+            URI request = new URI(requested);
+            URI registered = new URI(location);
+            return registered.getHost() != null && registered.getHost().equalsIgnoreCase(request.getHost())
+                    && Objects.equals(request.getScheme(), registered.getScheme())
+                    && Objects.equals(request.getRawUserInfo(), registered.getRawUserInfo())
+                    && Objects.equals(request.getRawPath(), registered.getRawPath())
+                    && Objects.equals(request.getRawQuery(), registered.getRawQuery())
+                    && Objects.equals(request.getRawFragment(), registered.getRawFragment());
+        } catch (URISyntaxException e) {
+            return false;
+        }
     }
     
     /**
