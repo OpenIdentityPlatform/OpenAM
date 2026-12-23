@@ -54,8 +54,6 @@ define([
     }
 
     function populateTemplate () {
-        var self = this;
-
         // self-service links should be shown only on the first stage of the username/password stages
 
         this.data.firstUserNamePassStage = Configuration.globalData.auth.currentStage === 1 &&
@@ -70,6 +68,10 @@ define([
         // and should not show on the upgrade session page
         this.data.showSocialLogin = this.data.firstUserNamePassStage && !Configuration.loggedUser &&
                                         !_.isEmpty(Configuration.globalData.socialImplementations);
+    }
+
+    function openLoginDialog () {
+        const self = this;
 
         if (Configuration.backgroundLogin) {
             this.prefillLoginData();
@@ -122,6 +124,116 @@ define([
      */
     function hasConfirmationCallback (requirements) {
         return _.some(requirements.callbacks, "type", "ConfirmationCallback");
+    }
+
+    function callbackPartialName (callback) {
+        const output = callback.output || [];
+
+        switch (callback.type) {
+            case "PasswordCallback":
+                return "Password";
+            case "TextInputCallback":
+                return "TextInput";
+            case "TextOutputCallback": {
+                const type = _.find(output, { name: "messageType" });
+                // Magic number 4 is for a <script>, taken from ScriptTextOutputCallback.java
+                return type && type.value === "4"
+                    ? "ScriptTextOutput" : "TextOutput";
+            }
+            case "ConfirmationCallback": {
+                const options = _.find(output, { name: "options" });
+                return options && options.value && options.value.length
+                    ? "Confirmation" : null;
+            }
+            case "ChoiceCallback": {
+                const choices = _.find(output, { name: "choices" });
+                return choices && choices.value !== undefined ? "Choice" : null;
+            }
+            case "HiddenValueCallback":
+                return "HiddenValue";
+            case "RedirectCallback":
+                return "Redirect";
+            case "PollingWaitCallback":
+                return "PollingWait";
+            default:
+                return "Default";
+        }
+    }
+
+    function requiredPartials (view, generic) {
+        const requirements = view.data.reqs;
+        const callbacks = requirements.callbacks;
+        const stage = requirements.stage;
+
+        let names = _.compact(_.map(callbacks, callbackPartialName));
+        let includeShared = true;
+
+        if (!generic) {
+            switch (stage) {
+                case "AuthenticatorPush3":
+                case "QRnull":
+                    names = _.filter(names, (name) => name === "PollingWait");
+                    includeShared = false;
+                    break;
+                case "AuthenticatorPushRegistration3":
+                    names = _.filter(names, (name) => name === "Confirmation");
+                    includeShared = false;
+                    break;
+                case "AuthenticatorPushRegistration4":
+                case "DeviceIdMatch2":
+                case "ReCaptcha1":
+                    includeShared = false;
+                    break;
+            }
+        }
+
+        if (includeShared) {
+            names.push("SelfService");
+
+            if (view.data.showRememberLogin && hasConfirmationCallback(requirements)) {
+                names.push("RememberLogin");
+            }
+
+            if (view.data.firstUserNamePassStage && view.data.showSocialLogin) {
+                names.push("SocialAuthn");
+            }
+        }
+
+        return _.map(_.uniq(names), (name) => `partials/login/_${name}.html`);
+    }
+
+    function waitForPartials (view, generic) {
+        return $.when(..._.map(requiredPartials(view, generic), (url) => UIUtils.preloadPartial(url)));
+    }
+
+    function selectLoginTemplate (view, template, current) {
+        const data = () => _.extend({}, Configuration.globalData, view.data);
+        const stale = () => $.Deferred().reject().promise();
+
+        function genericTemplate () {
+            if (!current()) {
+                return stale();
+            }
+
+            return waitForPartials(view, true).then(() => {
+                if (!current()) {
+                    return stale();
+                }
+
+                return UIUtils.compileTemplate(view.genericTemplate, data())
+                    .then(() => view.genericTemplate);
+            });
+        }
+
+        return waitForPartials(view, false).then(() => {
+            if (!current()) {
+                return stale();
+            }
+
+            return UIUtils.compileTemplate(template, data()).then((compiled) => {
+                return typeof compiled === "string" ? template : genericTemplate();
+            }, genericTemplate);
+        });
     }
 
     function getFragmentParamString () {
@@ -389,18 +501,19 @@ define([
             } else if (!pollingInProgress) {
                 // Attempt to load a stage-specific template to render this form.  If not found, use the generic one.
                 template = `templates/openam/authn/${reqs.stage}.html`;
-                UIUtils.compileTemplate(template, _.extend({}, Configuration.globalData, this.data))
-                    .always(function (compiledTemplate) {
-                        // A rendered template will be a string; an error will be an object
-                        self.template = typeof compiledTemplate === "string" ? template : self.genericTemplate;
+                populateTemplate.call(self);
 
-                        populateTemplate.call(self);
+                selectLoginTemplate(self, template, () => true)
+                    .done((selected) => {
+                        self.template = selected;
+                        openLoginDialog.call(self);
+
                         self.parentRender(function () {
                             self.prefillLoginData();
-                            // Resolve a promise when all templates will be loaded
                             promise.resolve();
                         });
-                    });
+                    })
+                    .fail((error) => promise.reject(error));
             }
             return promise;
         },
@@ -451,6 +564,12 @@ define([
     Handlebars.registerHelper("callbackRender", function () {
         var result = "", self = this, prompt = "", options, defaultOption, btnClass = "", renderContext;
 
+        const partialName = callbackPartialName(this);
+
+        if (!partialName) {
+            return new Handlebars.SafeString("");
+        }
+
         _.find(this.output, function (obj) {
             if (obj.name === "prompt" && obj.value !== undefined && obj.value.length) {
                 prompt = obj.value.replace(/:$/, "");
@@ -468,28 +587,25 @@ define([
             prompt
         };
 
-        function renderPartial (name, context) {
-            return _.find(Handlebars.partials, (code, templateName) => {
-                return templateName.indexOf(`login/_${name}`) !== -1;
-            })(_.merge(renderContext, context));
+        function renderPartial (context) {
+            return _.find(Handlebars.partials, (code, templateName) =>
+                templateName.indexOf(`login/_${partialName}`) !== -1
+            )(_.merge(renderContext, context));
         }
 
         switch (this.type) {
-            case "PasswordCallback": result += renderPartial("Password"); break;
-            case "TextInputCallback": result += renderPartial("TextInput"); break;
             case "TextOutputCallback":
                 options = {
                     message: _.find(this.output, { name: "message" }),
                     type: _.find(this.output, { name: "messageType" })
                 };
 
-                // Magic number 4 is for a <script>, taken from ScriptTextOutputCallback.java
-                if (options.type.value === "4") {
-                    result += renderPartial("ScriptTextOutput", {
+                if (partialName === "ScriptTextOutput") {
+                    result += renderPartial({
                         messageValue: options.message.value
                     });
                 } else {
-                    result += renderPartial("TextOutput", {
+                    result += renderPartial({
                         typeValue: options.type.value,
                         messageValue: options.message.value
                     });
@@ -498,40 +614,35 @@ define([
             case "ConfirmationCallback":
                 options = _.find(this.output, { name: "options" });
 
-                if (options && options.value !== undefined) {
-                    // if there is only one option then mark it as default.
-                    defaultOption = options.value.length > 1
-                        ? _.find(this.output, { name: "defaultOption" }) : { "value": 0 };
+                // if there is only one option then mark it as default.
+                defaultOption = options.value.length > 1
+                    ? _.find(this.output, { name: "defaultOption" }) : { "value": 0 };
 
-                    _.each(options.value, function (option, key) {
-                        btnClass = (defaultOption && defaultOption.value === key) ? "btn-primary" : "btn-default";
-                        result += renderPartial("Confirmation", {
-                            btnClass,
-                            key,
-                            option
-                        });
+                _.each(options.value, function (option, key) {
+                    btnClass = (defaultOption && defaultOption.value === key) ? "btn-primary" : "btn-default";
+                    result += renderPartial({
+                        btnClass,
+                        key,
+                        option
                     });
-                }
+                });
                 break;
             case "ChoiceCallback":
                 options = _.find(this.output, { name: "choices" });
 
-                if (options && options.value !== undefined) {
-                    result += renderPartial("Choice", {
-                        values: _.map(options.value, function (option, key) {
-                            return {
-                                active: self.input.value === key,
-                                key,
-                                value: option
-                            };
-                        })
-                    });
-                }
+                result += renderPartial({
+                    values: _.map(options.value, function (option, key) {
+                        return {
+                            active: self.input.value === key,
+                            key,
+                            value: option
+                        };
+                    })
+                });
                 break;
-            case "HiddenValueCallback": result += renderPartial("HiddenValue"); break;
-            case "RedirectCallback": result += renderPartial("Redirect"); break;
-            case "PollingWaitCallback": result += renderPartial("PollingWait"); break;
-            default: result += renderPartial("Default"); break;
+            default:
+                result += renderPartial();
+                break;
         }
 
         return new Handlebars.SafeString(result);
