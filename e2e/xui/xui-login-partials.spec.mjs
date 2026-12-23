@@ -798,6 +798,9 @@ test("opens a fresh background dialog for the same polling stage", async ({ page
         const login = helper.login;
         helper.login = (params, success) => {
             helper.login = login;
+            // This synthetic success creates no server session for the periodic validator to check.
+            const config = window.require("org/forgerock/commons/ui/common/main/Configuration");
+            config.globalData.xuiUserSessionValidationEnabled = false;
             success(user("UserModel"));
             user("services/AuthNService").resetProcess();
         };
