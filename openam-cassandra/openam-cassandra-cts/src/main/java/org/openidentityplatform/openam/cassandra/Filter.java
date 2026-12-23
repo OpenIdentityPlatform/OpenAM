@@ -36,6 +36,11 @@ import com.google.common.collect.SetMultimap;
 import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.bindMarker;
 
 public class Filter {
+	// Only these equality predicates have a corresponding partition key in schema.cqlsh.
+	private static final List<CoreTokenField> VIEW_FIELDS = List.of(CoreTokenField.USER_ID,
+			CoreTokenField.STRING_THREE, CoreTokenField.STRING_FOURTEEN, CoreTokenField.STRING_FIFTEEN,
+			CoreTokenField.MULTI_STRING_ONE);
+
 	// Each occurrence of a column has its own positional marker, even in a nested AND.
 	static final class Clause {
 		final Relation relation;
@@ -55,7 +60,7 @@ public class Filter {
 	final DataLayerConfiguration dataLayerConfiguration;
 	final List<Clause> clauses = new ArrayList<>();
 	private final Set<String> fields = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
-	private boolean hasUserIdEquality;
+	private CoreTokenField equalityView;
 	private final SetMultimap<String, Object> excludedValues = HashMultimap.create();
 
 	
@@ -71,16 +76,10 @@ public class Filter {
 	}
 
 	public String getTable() {
-		// The user view contains all token columns and partitions by user ID. Prefer the base key if supplied.
-		if (hasUserIdEquality && !fields.contains(CoreTokenField.TOKEN_ID.toString())) {
-			return CoreTokenField.USER_ID.toString();
-		}
-		// A range on one column still has two predicates and needs the base table.
-		if (clauses.size() == 1 && excludedValues.isEmpty()) {
-			String field = fields.iterator().next();
-			if (!Strings.CI.equals("coreTokenId", field) && !Strings.CI.equals("coreTokenString13", field)) {
-				return field;
-			}
+		// Only the user view is used for compound filters. Prefer a direct token ID lookup.
+		if (equalityView != null && !fields.contains(CoreTokenField.TOKEN_ID.toString())
+				&& (equalityView == CoreTokenField.USER_ID || (clauses.size() == 1 && excludedValues.isEmpty()))) {
+			return equalityView.toString();
 		}
 		return dataLayerConfiguration.getTableName();
 	}
@@ -95,7 +94,9 @@ public class Filter {
 		for (Filter filter : filters) {
 			res.clauses.addAll(filter.clauses);
 			res.fields.addAll(filter.fields);
-			res.hasUserIdEquality |= filter.hasUserIdEquality;
+			if (res.equalityView == null || filter.equalityView == CoreTokenField.USER_ID) {
+				res.equalityView = filter.equalityView;
+			}
 			res.excludedValues.putAll(filter.excludedValues);
 		}
 		return res;
@@ -110,7 +111,12 @@ public class Filter {
 
 	public static Filter equality(String name, Object value) {
 		Filter filter = comparison(name, "=", value);
-		filter.hasUserIdEquality = CoreTokenField.USER_ID.toString().equalsIgnoreCase(name);
+		for (CoreTokenField field : VIEW_FIELDS) {
+			if (field.toString().equalsIgnoreCase(name)) {
+				filter.equalityView = field;
+				break;
+			}
+		}
 		return filter;
 	}
 	

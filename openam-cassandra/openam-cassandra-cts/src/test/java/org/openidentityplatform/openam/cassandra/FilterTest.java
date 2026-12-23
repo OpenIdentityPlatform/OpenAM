@@ -93,6 +93,27 @@ public class FilterTest extends GuiceTestCase {
     }
 
     @Test
+    public void fallsBackToTheBaseTableForUnindexedFieldsAndRanges() {
+        QueryFilterVisitor visitor = new QueryFilterVisitor();
+        Filter byType = type.accept(visitor, null);
+        assertEquals("tokens", byType.getTable());
+        assertTrue(byType.allowFilter());
+        assertEquals("tokens", issuer.accept(visitor, null).getTable());
+        assertEquals("tokens", equalTo(STRING_THIRTEEN, "VALID").accept(visitor, null).getTable());
+        assertEquals("tokens", greaterThan(USER_ID, "a").accept(visitor, null).getTable());
+        assertEquals("tokens", greaterThan(STRING_THREE, "a").accept(visitor, null).getTable());
+    }
+
+    @Test
+    public void usesTheStringViewsForEqualityOnly() {
+        for (CoreTokenField field : new CoreTokenField[] {STRING_THREE, STRING_FOURTEEN, STRING_FIFTEEN, MULTI_STRING_ONE}) {
+            Filter filter = equalTo(field, "value").accept(new QueryFilterVisitor(), null);
+            assertEquals(field.toString(), filter.getTable());
+            assertFalse(filter.allowFilter());
+        }
+    }
+
+    @Test
     public void keepsBaseTableForOtherCompoundQueries() {
         QueryFilterVisitor visitor = new QueryFilterVisitor();
         assertEquals("tokens", and(type, issuer).accept(visitor, null).getTable());
