@@ -300,6 +300,13 @@ for (const [template, name, generic] of [
                     .toHaveAttribute("autocomplete", "off");
 
                 await assertRegisteredBeforeCompile(page, name, true);
+            } else {
+                const templates = await page.evaluate(() =>
+                    window.loginProbe.compiles.map(item => item.url)
+                );
+
+                expect(templates).toContain("templates/openam/authn/DataStore1.html");
+                expect(templates).not.toContain("templates/openam/RESTLoginTemplate.html");
             }
         } finally {
             held.release();
@@ -362,3 +369,222 @@ test("waits for additional generic template dependencies", async ({ page }) => {
         held.release();
     }
 });
+
+for (const early of [false, true]) {
+    test(`recovers from ${early ? "early" : "render-time"} partial failure`,
+        async ({ page }) => {
+            const held = await holdResource(
+                page, `${PARTIALS}_RememberLogin.html`
+            );
+
+            await installLoginProbe(page, {
+                beforeAuth: early ? async page => {
+                    await held.started;
+                    held.release(503);
+
+                    await page.waitForFunction(() => {
+                        const failures =
+                            window.require("LoginView")._initialPartialFailures;
+
+                        return failures && Object.keys(failures).some(key =>
+                            key.endsWith("partials/login/_RememberLogin.html")
+                        );
+                    });
+                } : undefined
+            });
+
+            try {
+                await page.goto(`${LOGIN}&locale=en&unknown=discard`, {
+                    waitUntil: "domcontentloaded"
+                });
+
+                if (!early) {
+                    await held.started;
+                    await waitForDependency(page, "RememberLogin");
+                    held.release(503);
+                }
+
+                await expect(page).toHaveURL(/#failedLogin\/&locale=en$/);
+
+                const retry = page.locator("[data-return-to-login-page]");
+                await expect(retry).toBeVisible();
+
+                expect(held.requests).toBe(1);
+                expect(await page.evaluate(
+                    () => window.loginProbe.settlements
+                )).toContain("rejected");
+
+                await retry.click();
+                await expectLoginForm(page);
+
+                expect(held.requests).toBe(2);
+                expect(await page.evaluate(
+                    () => window.loginProbe.settlements
+                )).toContain("resolved");
+            } finally {
+                held.release();
+            }
+        });
+}
+
+for (const scenario of ["partial-success", "partial-failure", "generic"]) {
+    test(`ignores stale ${scenario} after navigation`, async ({ page }) => {
+        const suffix = scenario === "generic"
+            ? GENERIC : `${PARTIALS}_RememberLogin.html`;
+
+        const held = await holdResource(page, suffix);
+        await installLoginProbe(page);
+
+        if (scenario === "generic") {
+            await missingStage(page, "DataStore1");
+        }
+
+        try {
+            await page.goto(LOGIN, { waitUntil: "domcontentloaded" });
+            await held.started;
+
+            if (scenario !== "generic") {
+                await waitForDependency(page, "RememberLogin");
+            }
+
+            await page.evaluate(() => {
+                window.location.hash = "loggedOut/";
+            });
+
+            const link = page.locator("[data-return-to-login-page]");
+            await expect(link).toBeVisible();
+
+            held.release(scenario === "partial-failure" ? 503 : undefined);
+
+            await page.waitForFunction(suffix =>
+                window.loginProbe.settlements.includes("rejected") &&
+                window.loginProbe.completed.some(url => url && suffix.endsWith(url)),
+                suffix
+            );
+
+            await expect(page).toHaveURL(/#loggedOut\/$/);
+            await expect(link).toBeVisible();
+            await expect(page.locator("form.login")).toHaveCount(0);
+        } finally {
+            held.release();
+        }
+    });
+}
+
+test("does not poll after a required partial fails", async ({ page }) => {
+    const held = await holdResource(page, `${PARTIALS}_PollingWait.html`);
+
+    await installLoginProbe(page, {
+        stage: "AuthenticatorPush3",
+        waitTime: "0"
+    });
+
+    try {
+        await page.goto(LOGIN, { waitUntil: "domcontentloaded" });
+        await held.started;
+        await waitForDependency(page, "PollingWait");
+
+        await page.evaluate(() => new Promise(resolve =>
+            requestAnimationFrame(() => requestAnimationFrame(resolve))
+        ));
+
+        expect(await page.evaluate(() => window.loginProbe.polls)).toBe(0);
+
+        held.release(503);
+
+        await expect(page).toHaveURL(/#failedLogin\/$/);
+        await expect(page.locator("[data-return-to-login-page]")).toBeVisible();
+
+        expect(await page.evaluate(() => window.loginProbe.polls)).toBe(0);
+    } finally {
+        held.release();
+    }
+});
+
+test("preserves polling deadlines and the existing polling form",
+    async ({ page }) => {
+        await page.clock.install();
+
+        const held = await holdResource(page, `${PARTIALS}_PollingWait.html`);
+
+        await installLoginProbe(page, {
+            stage: "AuthenticatorPush3",
+            waitTime: "10000"
+        });
+
+        try {
+            await page.goto(LOGIN, { waitUntil: "domcontentloaded" });
+            await held.started;
+            await waitForDependency(page, "PollingWait");
+
+            await page.clock.fastForward(10001);
+            expect(await page.evaluate(() => window.loginProbe.polls)).toBe(0);
+
+            held.release();
+
+            await expect(page.locator(".awaiting-response")).toBeVisible();
+
+            await page.waitForFunction(() =>
+                window.loginProbe.polls === 1 &&
+                window.loginProbe.renders >= 2
+            );
+
+            await page.evaluate(() => {
+                window.firstPollingForm = document.querySelector("form.login");
+            });
+
+            await page.clock.fastForward(10001);
+
+            await page.waitForFunction(() =>
+                window.loginProbe.polls === 2 &&
+                window.loginProbe.settlements.length >= 3
+            );
+
+            expect(await page.evaluate(() =>
+                window.firstPollingForm === document.querySelector("form.login")
+            )).toBe(true);
+        } finally {
+            held.release();
+        }
+    });
+
+async function openBackgroundLogin(page) {
+    await page.evaluate(() => new Promise((resolve, reject) => {
+        window.require(["LoginDialog"], dialog => {
+            dialog.render();
+            resolve();
+        }, reject);
+    }));
+}
+
+test("renders background login without replacing the underlying view",
+    async ({ page }) => {
+        const held = await holdResource(page, `${PARTIALS}_RememberLogin.html`);
+
+        await installLoginProbe(page);
+
+        try {
+            await page.goto(`${OPENAM_BASE}/XUI/#loggedOut/`, {
+                waitUntil: "domcontentloaded"
+            });
+
+            const link = page.locator("[data-return-to-login-page]");
+            await expect(link).toBeVisible();
+            await held.started;
+
+            await openBackgroundLogin(page);
+            await waitForDependency(page, "RememberLogin");
+
+            await page.evaluate(() => {
+                window.location.hash = "sessionExpired/";
+            });
+
+            held.release();
+
+            await expect(page.locator(".login-dialog form.login")).toBeVisible();
+            await expect(link).toBeVisible();
+            expect(held.requests).toBe(1);
+        } finally {
+            held.release();
+        }
+    });
