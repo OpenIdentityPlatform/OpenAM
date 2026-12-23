@@ -25,7 +25,7 @@
  * $Id: DirectoryServicesImpl.java,v 1.14 2009/11/20 23:52:51 ww203982 Exp $
  *
  * Portions Copyrighted 2011-2015 ForgeRock AS.
- * Portions Copyrighted 2026 3A Systems, LLC
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 
 package com.iplanet.am.sdk.ldap;
@@ -2034,23 +2034,13 @@ public class DirectoryServicesImpl implements AMConstants, IDirectoryServices {
                         set.add(dn);
                     }
 
-                    AttrSet attrSet = new AttrSet();
-                    if (attrNames != null) {
-                        // Support for multiple return values
+                    AttrSet attrSet;
+                    if (getAllAttrs) {
+                        attrSet = po.getAttributes(po.getAttributeNames(), true);
+                    } else if (attrNames != null) {
                         attrSet = po.getAttributes(attrNames, true);
                     } else {
-                        /*
-                         * Support for multiple return values when attribute
-                         * names are not passed as part of the return
-                         * attributes. This boolean check is to make sure user
-                         * has set the setAllReturnAttributes flag in
-                         * AMSearchControl in order to get all attributes or
-                         * not.
-                         */
-                        if (getAllAttrs) {
-                            attrSet = po.getAttributes(po.getAttributeNames(),
-                                    true);
-                        }
+                        attrSet = new AttrSet();
                     }
                     map.put(dn, CommonUtils.attrSetToMap(attrSet));
                 }
@@ -2146,6 +2136,7 @@ public class DirectoryServicesImpl implements AMConstants, IDirectoryServices {
                 sc.setMaxResults(searchControl.getMaxResults());
                 sc.setSearchScope(searchControl.getSearchScope());
                 sc.setTimeOut(searchControl.getTimeOut());
+                sc.setAllReturnAttributes(searchControl.isGetAllReturnAttributesEnabled());
             } else {
                 sc = searchControl;
             }

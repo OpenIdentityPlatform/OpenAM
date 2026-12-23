@@ -25,6 +25,7 @@
  * $Id: AMSearchFilterManager.java,v 1.7 2009/01/28 05:34:47 ww203982 Exp $
  *
  * Portions Copyrighted 2011-2015 ForgeRock AS.
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 
 package com.iplanet.am.sdk;
@@ -34,7 +35,9 @@ import com.iplanet.am.util.Cache;
 import com.sun.identity.shared.debug.Debug;
 import org.forgerock.opendj.ldap.DN;
 
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -110,19 +113,24 @@ public class AMSearchFilterManager {
     public static String getSearchFilter(int objectType, String orgDN,
             String searchTemplateName, boolean ignoreComplianceFilter) {
         String filter;
-        String organizationDN = DN.valueOf(orgDN).toString();
+        String organizationDN = orgDN == null ? "" : DN.valueOf(orgDN).toString();
         // Already in RFC
         String rootSuffixDN = AMStoreConnection.getAMSdkBaseDN(); 
         if (orgDN != null && organizationDN.equals(rootSuffixDN)) {
             orgDN = null;
         }
-        String cacheKey = (new Integer(objectType)).toString() + ":"
-                + searchTemplateName + ":" + organizationDN;
+        // Keep the default template (null) distinct from a template named "null".
+        List<?> cacheKey = Arrays.asList(objectType, searchTemplateName, organizationDN);
         if ((filter = (String) searchfilterMap.get(cacheKey)) == null) {
             IDirectoryServices dsServices = AMDirectoryAccessFactory
                     .getDirectoryServices();
             filter = dsServices.getSearchFilterFromTemplate(objectType, orgDN,
                     searchTemplateName);
+            if (filter == null) {
+                String template = searchTemplateName == null ? "default" : searchTemplateName;
+                throw new IllegalStateException("No search filter for template " + template
+                        + " and object type " + objectType);
+            }
             searchfilterMap.put(cacheKey, filter);
         }
 

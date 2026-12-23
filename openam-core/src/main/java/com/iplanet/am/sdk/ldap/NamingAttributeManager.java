@@ -25,6 +25,7 @@
  * $Id: NamingAttributeManager.java,v 1.3 2008/06/25 05:41:25 qcheng Exp $
  *
  * Portions Copyright 2015 ForgeRock AS.
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 
 package com.iplanet.am.sdk.ldap;
@@ -115,8 +116,7 @@ class NamingAttributeManager {
      * creation template. If not found, a default value will be used
      */
     static String getNamingAttribute(int objectType, String orgDN) {
-        String key = (new Integer(objectType)).toString() + ":"
-                + LDAPUtils.formatToRFC(orgDN);
+        String key = objectType + ":" + (orgDN == null ? "" : LDAPUtils.formatToRFC(orgDN));
         String namingAttribute = (String) namingAttrMap.get(key);
         if (namingAttribute == null) {
             namingAttribute = getNamingAttributeFromTemplate(objectType, orgDN);

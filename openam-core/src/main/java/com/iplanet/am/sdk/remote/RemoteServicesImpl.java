@@ -25,7 +25,7 @@
  * $Id: RemoteServicesImpl.java,v 1.10 2009/07/02 20:26:16 hengming Exp $
  *
  * Portions Copyrighted 2015 ForgeRock AS.
- * Portions Copyrighted 2026 3A Systems, LLC
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 
 package com.iplanet.am.sdk.remote;
@@ -1723,7 +1723,7 @@ public class RemoteServicesImpl implements IDirectoryServices {
     public String getSearchFilterFromTemplate(int objectType, String orgDN,
             String searchTemplateName) {
         try {
-            Object[] objs = { new Integer(objectType), orgDN };
+            Object[] objs = { objectType, orgDN, searchTemplateName };
             return ((String) client.send(client.encodeMessage(
                     "getSearchFilterFromTemplate", objs), null, null));
         } catch (RemoteException rex) {

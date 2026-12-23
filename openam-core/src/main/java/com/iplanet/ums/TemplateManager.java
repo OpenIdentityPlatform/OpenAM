@@ -2,7 +2,7 @@
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS HEADER.
  *
  * Copyright (c) 2005 Sun Microsystems Inc. All Rights Reserved
- * Portions Copyrighted 2026 3A Systems, LLC
+ * Portions Copyright 2026 3A Systems, LLC.
  *
  * The contents of this file are subject to the terms
  * of the Common Development and Distribution License
@@ -328,7 +328,8 @@ public class TemplateManager implements java.io.Serializable {
         } catch (ConfigManagerException e) {
             throw new UMSException(e.getMessage());
         }
-        if (attrSet == null) {
+        // ConfigManagerUMS represents a missing template with an empty attribute set.
+        if (attrSet == null || attrSet.size() == 0) {
             return null;
         }
         return toSearchTemplate(attrSet);

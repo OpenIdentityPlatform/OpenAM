@@ -25,7 +25,7 @@
  * $Id: ConfigManagerUMS.java,v 1.6 2009/01/28 05:34:50 ww203982 Exp $
  *
  * Portions Copyrighted 2011-2015 ForgeRock AS.
- * Portions Copyrighted 2026 3A Systems, LLC
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 
 package com.iplanet.ums;
@@ -542,7 +542,10 @@ public class ConfigManagerUMS implements java.io.Serializable {
             case TemplateManager.SCOPE_ORG:
                 return null;
             case TemplateManager.SCOPE_TOP:
-                dn = DN.valueOf(_rootDN);
+                if (dn.equals(_root)) {
+                    return null;
+                }
+                dn = _root;
                 break;
             case TemplateManager.SCOPE_ANCESTORS:
                 dn = dn.parent();
