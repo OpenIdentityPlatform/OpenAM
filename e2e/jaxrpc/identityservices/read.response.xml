@@ -1,0 +1,17 @@
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"
+               xmlns:id="http://opensso.idsvcs.identity.sun.com/"
+               xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <soap:Body>
+    <id:readResponse>
+      <return>
+        <name>{{username}}</name>
+        <type>user</type>
+        <realm>/</realm>
+        <roleList xsi:nil="1"/>
+        <groupList xsi:nil="1"/>
+        <memberList xsi:nil="1"/>
+        <attributes><name>givenname</name><values>{{givenName}}</values></attributes>
+      </return>
+    </id:readResponse>
+  </soap:Body>
+</soap:Envelope>

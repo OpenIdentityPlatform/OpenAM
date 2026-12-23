@@ -1,0 +1,10 @@
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"
+               xmlns:id="http://opensso.idsvcs.identity.sun.com/">
+  <soap:Body>
+    <id:log>
+      <app><id>{{admin}}</id></app>
+      <logName>IdentityServicesE2E.access</logName>
+      <message>{{marker}}</message>
+    </id:log>
+  </soap:Body>
+</soap:Envelope>

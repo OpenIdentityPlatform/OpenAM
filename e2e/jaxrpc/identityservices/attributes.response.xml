@@ -1,0 +1,11 @@
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"
+               xmlns:id="http://opensso.idsvcs.identity.sun.com/">
+  <soap:Body>
+    <id:attributesResponse>
+      <return>
+        <attributes><name>givenname</name><values>{{givenName}}</values></attributes>
+        <token><id>{{subject}}</id></token>
+      </return>
+    </id:attributesResponse>
+  </soap:Body>
+</soap:Envelope>

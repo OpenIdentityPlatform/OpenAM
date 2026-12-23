@@ -1,0 +1,9 @@
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"
+               xmlns:id="http://opensso.idsvcs.identity.sun.com/">
+  <soap:Body>
+    <id:getCookieNamesToForwardResponse>
+      <return>{{ssoCookie}}</return>
+      <return>{{lbCookie}}</return>
+    </id:getCookieNamesToForwardResponse>
+  </soap:Body>
+</soap:Envelope>
