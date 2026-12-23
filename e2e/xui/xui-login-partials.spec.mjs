@@ -582,6 +582,85 @@ test("ignores a submitted poll that returns after navigation",
         }
     });
 
+for (const phase of ["session lookup", "goto validation"]) {
+    for (const outcome of ["success", "failure"]) {
+        test(`ignores late poll ${phase} ${outcome} after navigation`, async ({ page }) => {
+            await page.clock.install();
+            await installLoginProbe(page, { stage: "AuthenticatorPush3", waitTime: "10000" });
+            await page.goto(`${LOGIN}&goto=%2Fstart`, { waitUntil: "domcontentloaded" });
+            await expect(page.locator(".awaiting-response")).toBeVisible();
+
+            await page.evaluate(phase => {
+                const $ = window.require("jquery");
+                const user = name => window.require("org/forgerock/openam/ui/user/" + name);
+                const main = name => window.require("org/forgerock/commons/ui/common/main/" + name);
+                const helper = user("login/RESTLoginHelper");
+                const service = user("services/AuthNService");
+                const token = user("login/tokens/SessionToken");
+                const invoker = main("ServiceInvoker");
+                const getToken = token.get;
+                const restCall = invoker.restCall;
+                const identity = $.Deferred();
+                const gate = $.Deferred();
+                const lookup = phase === "session lookup";
+                const method = lookup ? "getLoggedUser" : "setSuccessURL";
+                const original = helper[method];
+
+                service.submitRequirements = () => $.Deferred().resolve({
+                    tokenId: "example", successUrl: "/fallback"
+                });
+                token.get = () => "example";
+                invoker.restCall = () => identity;
+                user("services/SessionService").updateSessionInfo = () =>
+                    lookup ? gate : $.Deferred().resolve({ username: "example" });
+                user("UserModel").fetchById = () => $.Deferred().resolve({});
+                service.validateGotoUrl = () => gate;
+
+                helper[method] = function () {
+                    const result = original.apply(this, arguments);
+                    token.get = getToken;
+                    invoker.restCall = restCall;
+                    window.finishPoll = async outcome => {
+                        if (result.state() !== "pending") {
+                            throw new Error(`Poll ${phase} completed before release`);
+                        }
+                        const auth = main("Configuration").globalData.auth;
+                        auth.fullLoginURL = "/current";
+                        auth.urlParams.goto = "/current";
+                        const effects = [];
+                        token.remove = () => effects.push("remove token");
+                        user("UserModel").fetchById = () => {
+                            effects.push("fetch user");
+                            return $.Deferred().resolve({});
+                        };
+
+                        identity.resolve({ fullLoginURL: "/old" });
+                        if (outcome === "success") {
+                            gate.resolve({ username: "old", successURL: "/old" });
+                        } else {
+                            gate.reject();
+                        }
+                        await Promise.all([identity, result]);
+                        return { effects, fullLoginURL: auth.fullLoginURL, goto: auth.urlParams.goto };
+                    };
+                    return result;
+                };
+            }, phase);
+
+            await page.clock.fastForward(10001);
+            await page.waitForFunction(() => Boolean(window.finishPoll));
+            await page.evaluate(() => {
+                window.location.hash = "loggedOut/";
+            });
+            await expect(page.locator("[data-return-to-login-page]")).toBeVisible();
+
+            expect(await page.evaluate(outcome => window.finishPoll(outcome), outcome))
+                .toEqual({ effects: [], fullLoginURL: "/current", goto: "/current" });
+            await expect(page).toHaveURL(/#loggedOut\/$/);
+        });
+    }
+}
+
 test("preserves polling deadlines and the existing polling form",
     async ({ page }) => {
         await page.clock.install();

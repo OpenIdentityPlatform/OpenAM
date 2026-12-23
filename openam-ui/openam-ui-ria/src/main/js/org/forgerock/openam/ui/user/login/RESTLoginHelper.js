@@ -96,14 +96,14 @@ define([
                             return;
                         }
                         Configuration.setProperty("loggedUser", user);
-                        self.setSuccessURL(result.tokenId, result.successUrl).then(function () {
+                        self.setSuccessURL(result.tokenId, result.successUrl, isCurrentPoll).then(() => {
                             if (isStalePoll()) {
                                 return;
                             }
                             successCallback(user);
                             AuthNService.resetProcess();
                         });
-                    }, loginFailed);
+                    }, loginFailed, isCurrentPoll);
                 } else if (result.hasOwnProperty("authId")) {
                     // re-render login form for next set of required inputs
                     if (ViewManager.currentView === "LoginView") {
@@ -123,9 +123,12 @@ define([
         });
     };
 
-    obj.getLoggedUser = function (successCallback, errorCallback) {
+    obj.getLoggedUser = function (successCallback, errorCallback, isCurrentPoll) {
         const sessionToken = SessionToken.get();
         const noSessionHandler = (xhr) => {
+            if (isCurrentPoll && !isCurrentPoll()) {
+                return;
+            }
             // Try to remove any cookie that is lingering, as it is apparently no longer valid
             SessionToken.remove();
 
@@ -145,7 +148,9 @@ define([
             type: "POST",
             errorsHandlers: { "serverError": { status: "503" }, "unauthorized": { status: "401" } }
         }).then((data) => {
-            Configuration.globalData.auth.fullLoginURL = data.fullLoginURL;
+            if (!isCurrentPoll || isCurrentPoll()) {
+                Configuration.globalData.auth.fullLoginURL = data.fullLoginURL;
+            }
         });
 
         // We do not want to trigger an unauthorized error when we are getting the logged user.
@@ -153,6 +158,9 @@ define([
 
         if (sessionToken) {
             return SessionService.updateSessionInfo(sessionToken, suppressError).then((data) => {
+                if (isCurrentPoll && !isCurrentPoll()) {
+                    return;
+                }
                 return UserModel.fetchById(data.username).then(successCallback);
             }, noSessionHandler);
         } else {
@@ -169,7 +177,7 @@ define([
     };
 
 
-    obj.setSuccessURL = function (tokenId, successUrl) {
+    obj.setSuccessURL = function (tokenId, successUrl, isCurrentPoll) {
         const promise = $.Deferred();
         let context = "";
 
@@ -190,15 +198,16 @@ define([
             }
             promise.resolve();
         };
-        const dropGoto = () => {
-            gotoUrl.remove();
-            useSuccessUrl();
-        };
 
         if (goto) {
-            AuthNService.validateGotoUrl(goto).then((data) => {
+            const applyValidation = (data) => {
+                if (isCurrentPoll && !isCurrentPoll()) {
+                    promise.resolve();
+                    return;
+                }
                 if (!data || !redirectUrl.isHttpUrl(data.successURL)) {
-                    dropGoto();
+                    gotoUrl.remove();
+                    useSuccessUrl();
                     return;
                 }
                 if (data.successURL.indexOf("/") === 0 &&
@@ -207,7 +216,8 @@ define([
                 }
                 gotoUrl.set(encodeURIComponent(context + data.successURL));
                 promise.resolve();
-            }, dropGoto);
+            };
+            AuthNService.validateGotoUrl(goto).then(applyValidation, () => applyValidation());
         } else {
             useSuccessUrl();
         }
