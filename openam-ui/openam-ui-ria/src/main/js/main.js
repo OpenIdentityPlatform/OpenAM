@@ -12,7 +12,7 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  * Portions copyright 2011-2016 ForgeRock AS.
- * Portions copyright 2025 3A Systems LLC.
+ * Portions copyright 2025-2026 3A Systems, LLC.
  */
 
 require.config({
@@ -187,9 +187,12 @@ define("reactSelectDep", ["react-dom", "react-input-autosize", "classnames"], (R
 require([
     "org/forgerock/commons/ui/common/util/Constants",
     "org/forgerock/commons/ui/common/main/EventManager",
+    "org/forgerock/commons/ui/common/util/UIUtils",
+    "ThemeManager",
+    "jquery",
+    "LoginView",
 
     // other modules that are necessary to include to startup the app
-    "jquery",
     "lodash",
     "backbone",
     "handlebars",
@@ -199,6 +202,61 @@ require([
     "org/forgerock/openam/ui/main",
     "config/main",
     "store/index"
-], (Constants, EventManager) => {
+], (Constants, EventManager, UIUtils, ThemeManager, $, LoginView) => {
+    const preloadPartial = UIUtils.preloadPartial;
+    let pending = Object.create(null);
+
+    LoginView._initialPartialFailures = Object.create(null);
+
+    LoginView._evictLoginPartials = function () {
+        pending = Object.create(null);
+        delete LoginView._initialPartialFailures;
+    };
+
+    UIUtils.preloadPartial = function (url) {
+        if (url.indexOf("partials/login/") !== 0) {
+            return preloadPartial.call(UIUtils, url);
+        }
+
+        const generation = pending;
+
+        return ThemeManager.getTheme().then((theme) => {
+            if (generation !== pending) {
+                return $.Deferred().reject().promise();
+            }
+
+            const key = `${theme.path || ""}${url}`;
+            const failures = LoginView._initialPartialFailures;
+
+            if (pending[key]) {
+                return pending[key];
+            }
+
+            if (failures && Object.prototype.hasOwnProperty.call(failures, key)) {
+                return $.Deferred().reject(failures[key]).promise();
+            }
+
+            const request = preloadPartial.call(UIUtils, url);
+            generation[key] = request;
+
+            request.fail((error) => {
+                if (generation === pending &&
+                    failures &&
+                    LoginView._initialPartialFailures === failures &&
+                    generation[key] === request) {
+                    failures[key] = error;
+                }
+            });
+
+            request.always(() => {
+                if (generation[key] === request) {
+                    delete generation[key];
+                }
+            });
+
+            return request;
+        });
+    };
+
     EventManager.sendEvent(Constants.EVENT_DEPENDENCIES_LOADED);
 });
