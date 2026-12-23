@@ -1188,6 +1188,48 @@ test("never starts polling after a render timeout", async ({ page }) => {
     }
 });
 
+test("only the latest matching failure render owns the retry action", async ({ page }) => {
+    await page.goto(`${OPENAM_BASE}/XUI/#failedLogin/&goto=%2Fcurrent`);
+    await expect(page.locator("[data-return-to-login-page]")).toBeVisible();
+
+    const result = await page.evaluate(() => {
+        const login = name => window.require("org/forgerock/openam/ui/user/login/" + name);
+        const view = login("LoginFailureView");
+        const panel = () => document.querySelector("[data-login-render-error]");
+        const renders = [];
+        let removals = 0;
+        login("tokens/SessionToken").remove = () => removals++;
+        login("tokens/AuthenticationToken").remove = () => removals++;
+        login("loginRendering").render = (view, current) => {
+            const gate = window.require("jquery").Deferred();
+            renders.push({ current, gate });
+            return gate;
+        };
+
+        view.showRetry();
+        const provisional = panel();
+        // ViewManager passes decoded arguments after the route's configuration check.
+        view.render(["/", "&goto=/previous"]);
+        const stale = { removals, renders: renders.length, preserved: provisional === panel() };
+
+        view.render(["/", "&goto=/current"]);
+        const first = panel();
+        view.render();
+        const second = panel();
+        const [previous, latest] = renders.slice(-2);
+        const replaced = !first.isConnected && !previous.current();
+        previous.gate.resolve();
+        const active = latest.current() && panel() === second;
+        latest.gate.resolve();
+        return { stale, params: view.data.params, replaced, active, cleared: panel() === null };
+    });
+
+    expect(result).toEqual({
+        stale: { removals: 0, renders: 0, preserved: true },
+        params: "&goto=%2Fcurrent", replaced: true, active: true, cleared: true
+    });
+});
+
 test("offers retry during the failure session check and ignores it after navigation",
     async ({ page }) => {
         await page.clock.install();

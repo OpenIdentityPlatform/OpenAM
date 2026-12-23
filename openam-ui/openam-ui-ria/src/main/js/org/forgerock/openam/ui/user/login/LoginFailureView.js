@@ -30,11 +30,22 @@ define([
         template: "templates/openam/ReturnToLoginTemplate.html",
         baseTemplate: "templates/common/LoginBaseTemplate.html",
         data: {},
-        showRetry () {
+        showRetry (args) {
             const hash = Router.getCurrentHash();
             const route = Router.configuration.routes.loginFailure;
             if (Router.currentRoute !== route || hash.search(route.url) !== 0) {
                 return;
+            }
+
+            // A previous configuration check may finish on the same route with different parameters.
+            // Router applies defaults before ViewManager decodes the arguments passed to render.
+            if (args) {
+                const raw = Router.extractParameters(route, URIUtils.getCurrentFragment());
+                const expected = Router.applyDefaultParameters(route, raw);
+                if (args.length !== expected.length ||
+                    expected.some((value, i) => decodeURIComponent(value || "") !== args[i])) {
+                    return;
+                }
             }
 
             if (this._failureRender) {
@@ -75,8 +86,8 @@ define([
             $(window).on("hashchange", onNavigation);
             return generation;
         },
-        render () {
-            const generation = this._failureRender || this.showRetry();
+        render (args) {
+            const generation = this.showRetry(args);
             if (!generation || !generation.current()) {
                 return;
             }
