@@ -12,16 +12,19 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  * Copyright 2015-2016 ForgeRock AS.
+ * Portions copyright 2026 3A Systems, LLC.
  */
 
 
 define([
     "jquery",
     "org/forgerock/commons/ui/common/main/AbstractView",
+    "org/forgerock/commons/ui/common/main/Router",
     "org/forgerock/commons/ui/common/util/URIUtils",
+    "org/forgerock/openam/ui/user/login/loginRendering",
     "org/forgerock/openam/ui/user/login/tokens/SessionToken",
     "org/forgerock/openam/ui/user/login/tokens/AuthenticationToken"
-], ($, AbstractView, URIUtils, SessionToken, AuthenticationToken) => {
+], ($, AbstractView, Router, URIUtils, loginRendering, SessionToken, AuthenticationToken) => {
 
     var LoginFailureView = AbstractView.extend({
         template: "templates/openam/ReturnToLoginTemplate.html",
@@ -30,10 +33,57 @@ define([
         render () {
             SessionToken.remove();
             AuthenticationToken.remove();
+
+            if (this._failureRender) {
+                this._failureRender.removePanel();
+            }
+
             const params = URIUtils.getCurrentFragmentQueryString();
             this.data.params = params ? `&${params}` : "";
             this.data.title = $.t("openam.authentication.unavailable");
-            this.parentRender();
+
+            const hash = Router.getCurrentHash();
+            const route = Router.currentRoute;
+            const generation = {};
+            this._failureRender = generation;
+
+            const current = () => this._failureRender === generation &&
+                Router.currentRoute === route && Router.getCurrentHash() === hash;
+
+            const retry = () => {
+                window.history.replaceState(window.history.state, "", `#login/${this.data.params}`);
+                window.location.reload();
+            };
+
+            const panel = loginRendering.error(retry, false);
+            // The base template replaces the wrapper's contents before the failure template is ready.
+            $("#wrapper").after(panel);
+
+            const onNavigation = () => {
+                if (!current()) {
+                    generation.removePanel();
+                }
+            };
+
+            generation.removePanel = () => {
+                panel.remove();
+                $(window).off("hashchange", onNavigation);
+                if (this._failureRender === generation) {
+                    delete this._failureRender;
+                }
+            };
+
+            $(window).on("hashchange", onNavigation);
+
+            loginRendering.render(this, current)
+                .done(generation.removePanel)
+                .fail(() => {
+                    if (current()) {
+                        panel.trigger("focus");
+                    } else {
+                        generation.removePanel();
+                    }
+                });
         }
     });
 

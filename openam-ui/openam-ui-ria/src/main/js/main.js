@@ -193,6 +193,7 @@ require([
     "LoginView",
 
     // other modules that are necessary to include to startup the app
+    "org/forgerock/openam/ui/user/login/LoginFailureView",
     "lodash",
     "backbone",
     "handlebars",

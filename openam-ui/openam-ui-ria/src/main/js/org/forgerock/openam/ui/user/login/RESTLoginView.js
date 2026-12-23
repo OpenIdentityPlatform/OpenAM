@@ -35,6 +35,7 @@ define([
     "org/forgerock/commons/ui/common/main/SessionManager",
     "org/forgerock/commons/ui/common/util/UIUtils",
     "org/forgerock/commons/ui/common/util/URIUtils",
+    "org/forgerock/openam/ui/user/login/loginRendering",
     "org/forgerock/openam/ui/user/login/logout",
     "org/forgerock/openam/ui/common/util/uri/query",
     "org/forgerock/openam/ui/user/login/gotoUrl",
@@ -42,7 +43,9 @@ define([
     "store/index"
 ], ($, _, AbstractView, AuthNService, BootstrapDialog, Configuration, Constants, CookieHelper, EventManager, Form2js,
     Handlebars, i18nManager, Messages, RESTLoginHelper, isRealmChanged, Router, SessionManager, UIUtils,
-    URIUtils, logout, query, gotoUrl, SessionToken, store) => {
+    URIUtils, loginRendering, logout, query, gotoUrl, SessionToken, store) => {
+    const LOGIN_RENDER_TIMEOUT_MS = 15000;
+
     isRealmChanged = isRealmChanged.default;
 
     function hasSsoRedirectOrPost (goto) {
@@ -70,30 +73,36 @@ define([
                                         !_.isEmpty(Configuration.globalData.socialImplementations);
     }
 
-    function openLoginDialog () {
-        const self = this;
+    function showLoginDialog (content) {
+        const dialog = BootstrapDialog.show({
+            title: $.t("common.form.sessionExpired"),
+            cssClass: "login-dialog",
+            // A backdrop transition defers attaching the dialog past the render deadline.
+            animate: false,
+            closable: false,
+            message: content
+        });
+        // BootstrapDialog leaves aria-hidden on the visible modal.
+        dialog.getModal().removeAttr("aria-hidden");
+        return dialog;
+    }
 
-        if (Configuration.backgroundLogin) {
-            this.prefillLoginData();
+    function showLocalError (attempt) {
+        const panel = loginRendering.error(() => window.location.reload(), true);
 
-            BootstrapDialog.show({
-                title: $.t("common.form.sessionExpired"),
-                cssClass: "login-dialog",
-                closable: false,
-                message: $("<div></div>"),
-                onshow () {
-                    var dialog = this;
-                    // change the target element of the view
-                    self.noBaseTemplate = true;
-                    self.element = dialog.message;
-                },
-                onshown () {
-                    // return back to the default state
-                    delete self.noBaseTemplate;
-                    self.element = "#content";
-                }
-            });
+        if (attempt.background) {
+            if (attempt.dialogTarget) {
+                attempt.dialogTarget.empty().append(panel);
+            } else {
+                showLoginDialog(panel);
+            }
+        } else {
+            const content = $("#content");
+            const target = content.length ? content : $("#wrapper");
+            target.empty().append(panel);
         }
+
+        panel.trigger("focus");
     }
 
     function routeToLoginUnavailable (fragmentParams) {
@@ -140,6 +149,11 @@ define([
             isCurrentContext(attempt);
     }
 
+    function clearRenderTimer (attempt) {
+        clearTimeout(attempt.renderTimer);
+        delete attempt.renderTimer;
+    }
+
     function stopPolling (view, attempt) {
         clearTimeout(attempt.pollTimer);
         delete attempt.pollTimer;
@@ -154,6 +168,7 @@ define([
             return;
         }
 
+        clearRenderTimer(attempt);
         stopPolling(view, attempt);
 
         if (attempt.onNavigation) {
@@ -168,6 +183,35 @@ define([
         if (attempt.deferred.state() === "pending") {
             attempt.deferred.reject(error);
         }
+    }
+
+    function expireLoginRender (view, attempt) {
+        if (view._loginAttempt !== attempt || attempt.deferred.state() !== "pending") {
+            return;
+        }
+
+        if (!isCurrentContext(attempt)) {
+            invalidateAttempt(view, attempt);
+            return;
+        }
+
+        view._evictLoginPartials();
+        invalidateAttempt(view, attempt, new Error("Login form rendering timed out"));
+        showLocalError(attempt);
+    }
+
+    function renderingAllowed (view, attempt) {
+        if (!isCurrentAttempt(view, attempt) || attempt.deferred.state() !== "pending") {
+            return false;
+        }
+
+        // A continuation can run after the deadline but before the timer is dispatched.
+        if (Date.now() >= attempt.deadline) {
+            expireLoginRender(view, attempt);
+            return false;
+        }
+
+        return true;
     }
 
     function schedulePoll (view, attempt, deadline) {
@@ -204,6 +248,9 @@ define([
 
         if (attempt.background) {
             delete Configuration.backgroundLogin;
+            if (attempt.dialog) {
+                attempt.dialog.close();
+            }
         }
 
         const params = RESTLoginHelper.filterUrlParams(
@@ -345,6 +392,15 @@ define([
         data: {},
         events: {
             "click input[type=submit]": "formSubmit"
+        },
+
+        initialize () {
+            AbstractView.prototype.initialize.call(this);
+            EventManager.registerListener(Constants.EVENT_REQUEST_RESEND_REQUIRED, () => {
+                if (this.unlock) {
+                    this.unlock();
+                }
+            });
         },
 
         handleExistingSession (requirements) {
@@ -533,6 +589,7 @@ define([
             }, this));
         },
         renderForm (reqs, urlParams, request) {
+            const startedAt = Date.now();
             var requirements = _.clone(reqs),
                 promise = $.Deferred(),
                 usernamePasswordStages = ["DataStore1", "AD1", "JDBC1", "LDAP1", "Membership1", "RADIUS1"],
@@ -621,15 +678,21 @@ define([
 
             const attempt = _.extend({}, context, {
                 stage: reqs.stage,
-                deferred: promise
+                deferred: promise,
+                deadline: startedAt + LOGIN_RENDER_TIMEOUT_MS
             });
 
             this._loginAttempt = attempt;
 
-            const current = () => isCurrentAttempt(self, attempt);
+            const current = () => renderingAllowed(self, attempt);
+
+            attempt.renderTimer = window.setTimeout(
+                () => expireLoginRender(self, attempt),
+                Math.max(0, attempt.deadline - Date.now())
+            );
 
             attempt.onNavigation = () => {
-                if (!current()) {
+                if (!isCurrentAttempt(self, attempt)) {
                     invalidateAttempt(self, attempt);
                 }
             };
@@ -637,6 +700,7 @@ define([
             $(window).on("hashchange", attempt.onNavigation);
 
             promise.always(() => {
+                clearRenderTimer(attempt);
                 delete self._initialPartialFailures;
             });
 
@@ -649,27 +713,52 @@ define([
             populateTemplate.call(self);
 
             selectLoginTemplate(self, template, current)
-                .done((selected) => {
+                .then((selected) => {
                     if (!current()) {
-                        invalidateAttempt(self, attempt);
-                        return;
+                        return $.Deferred().reject().promise();
                     }
 
                     self.template = selected;
-                    openLoginDialog.call(self);
+                    if (attempt.background) {
+                        attempt.dialogTarget = $("<div>");
+                        attempt.dialog = showLoginDialog(attempt.dialogTarget);
+                    }
 
-                    self.parentRender(() => {
-                        if (!current()) {
-                            invalidateAttempt(self, attempt);
-                            return;
-                        }
-
-                        self.prefillLoginData();
-                        promise.resolve();
-                        schedulePoll(self, attempt, pollDeadline);
-                    });
+                    return loginRendering.render(self, current, attempt.dialogTarget);
                 })
-                .fail((error) => failLoginRender(self, attempt, error));
+                .done(() => {
+                    if (!current()) {
+                        return;
+                    }
+
+                    self.prefillLoginData();
+
+                    if (!current()) {
+                        return;
+                    }
+
+                    clearRenderTimer(attempt);
+                    promise.resolve();
+
+                    if (pollDeadline === undefined) {
+                        invalidateAttempt(self, attempt);
+                    } else {
+                        schedulePoll(self, attempt, pollDeadline);
+                    }
+                })
+                .fail((error) => {
+                    if (self._loginAttempt !== attempt || promise.state() !== "pending") {
+                        return;
+                    }
+
+                    if (!isCurrentAttempt(self, attempt)) {
+                        invalidateAttempt(self, attempt, error);
+                    } else if (Date.now() >= attempt.deadline) {
+                        expireLoginRender(self, attempt);
+                    } else {
+                        failLoginRender(self, attempt, error);
+                    }
+                });
 
             return promise;
         },

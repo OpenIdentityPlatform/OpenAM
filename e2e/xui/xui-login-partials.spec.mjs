@@ -108,6 +108,9 @@ async function installLoginProbe(page, {
                         constants.EVENT_LOGIN_REQUEST,
                         event => {
                             if (event && event.suppressSpinner) {
+                                if (!state.polls) {
+                                    state.firstPollAt = Date.now();
+                                }
                                 state.polls++;
                             }
                         }
@@ -144,7 +147,20 @@ async function installLoginProbe(page, {
                         state.renders++;
                         state.startedAt = Date.now();
 
-                        const result = render.apply(this, arguments);
+                        // Observe the timestamp at renderForm entry. Two consecutive reads of a
+                        // running Playwright clock can differ by a millisecond.
+                        const now = Date.now;
+                        let result;
+                        Date.now = () => {
+                            Date.now = now;
+                            state.startedAt = now();
+                            return state.startedAt;
+                        };
+                        try {
+                            result = render.apply(this, arguments);
+                        } finally {
+                            Date.now = now;
+                        }
 
                         result.always(() => {
                             state.settlements.push(result.state());
@@ -408,6 +424,7 @@ for (const early of [false, true]) {
 
                 const retry = page.locator("[data-return-to-login-page]");
                 await expect(retry).toBeVisible();
+                await expect(page.locator("[data-login-render-error]")).toHaveCount(0);
 
                 expect(held.requests).toBe(1);
                 expect(await page.evaluate(
@@ -429,6 +446,8 @@ for (const early of [false, true]) {
 
 for (const scenario of ["partial-success", "partial-failure", "generic"]) {
     test(`ignores stale ${scenario} after navigation`, async ({ page }) => {
+        await page.clock.install();
+
         const suffix = scenario === "generic"
             ? GENERIC : `${PARTIALS}_RememberLogin.html`;
 
@@ -462,8 +481,10 @@ for (const scenario of ["partial-success", "partial-failure", "generic"]) {
                 suffix
             );
 
+            await page.clock.fastForward(16000);
             await expect(page).toHaveURL(/#loggedOut\/$/);
             await expect(link).toBeVisible();
+            await expect(page.locator("[data-login-render-error]")).toHaveCount(0);
             await expect(page.locator("form.login")).toHaveCount(0);
         } finally {
             held.release();
@@ -517,6 +538,7 @@ test("preserves polling deadlines and the existing polling form",
             await held.started;
             await waitForDependency(page, "PollingWait");
 
+            const startedAt = await page.evaluate(() => window.loginProbe.startedAt);
             await page.clock.fastForward(10001);
             expect(await page.evaluate(() => window.loginProbe.polls)).toBe(0);
 
@@ -528,6 +550,9 @@ test("preserves polling deadlines and the existing polling form",
                 window.loginProbe.polls === 1 &&
                 window.loginProbe.renders >= 2
             );
+
+            const firstPollAt = await page.evaluate(() => window.loginProbe.firstPollAt);
+            expect(firstPollAt - startedAt).toBeLessThan(15000);
 
             await page.evaluate(() => {
                 window.firstPollingForm = document.querySelector("form.login");
@@ -586,5 +611,398 @@ test("renders background login without replacing the underlying view",
             expect(held.requests).toBe(1);
         } finally {
             held.release();
+        }
+    });
+
+async function pauseAtRenderTime(page, elapsed) {
+    const startedAt = await page.evaluate(
+        () => window.loginProbe.startedAt
+    );
+
+    await page.clock.pauseAt(new Date(startedAt + elapsed));
+}
+
+async function expectTimeout(page, scope = page) {
+    const alert = scope.locator('[data-login-render-error][role="alert"]');
+
+    await expect(alert).toBeVisible();
+    await expect(alert).toContainText("Unable to load the login form");
+    await expect(alert).toContainText("timed out");
+
+    const retry = alert.getByRole("button", { name: "Try again" });
+    await expect(retry).toBeVisible();
+    await expect(retry).toBeEnabled();
+
+    expect(await page.evaluate(
+        () => window.loginProbe.settlements
+    )).toContain("rejected");
+
+    return retry;
+}
+
+async function advanceToTimeout(page) {
+    await pauseAtRenderTime(page, 14999);
+
+    expect(await page.locator("[data-login-render-error]").count()).toBe(0);
+
+    await page.clock.runFor(1);
+
+    expect(await page.locator("[data-login-render-error]").count()).toBe(1);
+
+    await page.clock.resume();
+}
+
+test("renders after a 14-second delay and clears the deadline",
+    async ({ page }) => {
+        await page.clock.install();
+
+        const held = await holdResource(page, `${PARTIALS}_RememberLogin.html`);
+
+        await installLoginProbe(page, {
+            beforeAuth: async page => {
+                await page.clock.fastForward(16000);
+                expect(await page.locator("[data-login-render-error]").count())
+                    .toBe(0);
+            }
+        });
+
+        try {
+            await page.goto(LOGIN, { waitUntil: "domcontentloaded" });
+            await held.started;
+            await waitForDependency(page, "RememberLogin");
+
+            await pauseAtRenderTime(page, 14000);
+            held.release();
+
+            await expect.poll(async () => {
+                await page.clock.runFor(10);
+                return page.locator("#content form.login").count();
+            }).toBe(1);
+
+            await page.clock.runFor(2000);
+            await page.clock.resume();
+
+            await expectLoginForm(page);
+            await expect(page.locator("[data-login-render-error]")).toHaveCount(0);
+
+            expect(await page.evaluate(
+                () => window.loginProbe.settlements
+            )).toEqual(["resolved"]);
+        } finally {
+            held.release();
+        }
+    });
+
+for (const status of [200, 503]) {
+    test(`ignores a late partial response with HTTP ${status}`,
+        async ({ page }) => {
+            await page.clock.install();
+
+            const held = await holdResource(
+                page, `${PARTIALS}_RememberLogin.html`
+            );
+            const failurePage = await holdResource(page, FAILURE);
+
+            await installLoginProbe(page);
+
+            try {
+                await page.goto(LOGIN, { waitUntil: "domcontentloaded" });
+                await held.started;
+                await waitForDependency(page, "RememberLogin");
+
+                await advanceToTimeout(page);
+                await expectTimeout(page);
+
+                expect(failurePage.requests).toBe(0);
+
+                held.release(status === 503 ? 503 : undefined);
+
+                await page.waitForFunction(() =>
+                    window.loginProbe.completed.some(url =>
+                        url.endsWith("_RememberLogin.html")
+                    )
+                );
+
+                await page.clock.fastForward(1000);
+
+                await expectTimeout(page);
+                await expect(page.locator("form.login")).toHaveCount(0);
+                await expect(page).toHaveURL(/#login\/$/);
+
+                expect(await page.evaluate(
+                    () => window.loginProbe.settlements
+                )).toEqual(["rejected"]);
+            } finally {
+                held.release();
+                failurePage.release();
+            }
+        });
+}
+
+for (const [name, suffix] of [
+    ["stage", `${AUTHN}DataStore1.html`],
+    ["generic", GENERIC],
+    ["base", BASE]
+]) {
+    test(`times out a stalled ${name} template`, async ({ page }) => {
+        await page.clock.install();
+
+        const held = await holdResource(page, suffix);
+        const stage = name === "generic"
+            ? await holdResource(page, `${AUTHN}DataStore1.html`)
+            : undefined;
+
+        await installLoginProbe(page);
+
+        try {
+            await page.goto(LOGIN, { waitUntil: "domcontentloaded" });
+
+            if (stage) {
+                await stage.started;
+                await page.clock.fastForward(10000);
+                stage.release(404);
+            }
+
+            await held.started;
+            await advanceToTimeout(page);
+            await expectTimeout(page);
+
+            held.release();
+
+            await page.waitForFunction(suffix =>
+                window.loginProbe.completed.some(url =>
+                    url && suffix.endsWith(url)
+                ), suffix
+            );
+
+            await page.clock.fastForward(1000);
+            await expectTimeout(page);
+            await expect(page.locator("form.login")).toHaveCount(0);
+        } finally {
+            held.release();
+
+            if (stage) {
+                stage.release(404);
+            }
+        }
+    });
+}
+
+test("prevents a late final template from overwriting the timeout UI",
+    async ({ page }) => {
+        await page.clock.install();
+
+        await installLoginProbe(page, {
+            beforeAuth: async page => {
+                await page.evaluate(() => {
+                    const ui = window.require(
+                        "org/forgerock/commons/ui/common/util/UIUtils"
+                    );
+                    const $ = window.require("jquery");
+                    const original = ui.compileTemplate;
+                    const render = ui.renderTemplate;
+                    const template = "templates/openam/authn/DataStore1.html";
+                    const gate = $.Deferred();
+                    let count = 0;
+
+                    ui.renderTemplate = function (url) {
+                        const result = render.apply(this, arguments);
+                        if (url === template) {
+                            window.releaseFinalTemplate = () => {
+                                gate.resolve();
+                                return result;
+                            };
+                        }
+                        return result;
+                    };
+
+                    ui.compileTemplate = function (url) {
+                        const result = original.apply(this, arguments);
+
+                        if (url === template && ++count === 2) {
+                            window.finalTemplateHeld = true;
+
+                            return result.then(html =>
+                                gate.then(() => html)
+                            );
+                        }
+
+                        return result;
+                    };
+                });
+            }
+        });
+
+        await page.goto(LOGIN, { waitUntil: "domcontentloaded" });
+        await page.waitForFunction(() => window.finalTemplateHeld);
+
+        await advanceToTimeout(page);
+        await expectTimeout(page);
+
+        // Wait until renderTemplate has checked its validation predicate before inspecting the DOM.
+        expect(await page.evaluate(() => window.releaseFinalTemplate())).toBe(false);
+
+        await page.clock.fastForward(1000);
+
+        await expectTimeout(page);
+        await expect(page.locator("form.login")).toHaveCount(0);
+    });
+
+test("retries a timed-out login through a fresh document",
+    async ({ page }) => {
+        await page.clock.install();
+
+        const held = await holdResource(page, `${PARTIALS}_RememberLogin.html`);
+
+        await installLoginProbe(page);
+
+        try {
+            await page.goto(LOGIN, { waitUntil: "domcontentloaded" });
+            await held.started;
+            await waitForDependency(page, "RememberLogin");
+
+            await advanceToTimeout(page);
+            const retry = await expectTimeout(page);
+
+            await page.evaluate(() => {
+                window.expiredDocument = true;
+            });
+
+            await Promise.all([
+                page.waitForEvent("domcontentloaded"),
+                retry.click()
+            ]);
+
+            await expectLoginForm(page);
+
+            expect(await page.evaluate(
+                () => Boolean(window.expiredDocument)
+            )).toBe(false);
+
+            expect(held.requests).toBe(2);
+        } finally {
+            held.release();
+        }
+    });
+
+test("shows a background timeout without replacing the underlying page",
+    async ({ page }) => {
+        await page.clock.install();
+
+        const held = await holdResource(page, `${PARTIALS}_RememberLogin.html`);
+
+        await installLoginProbe(page);
+
+        try {
+            await page.goto(`${OPENAM_BASE}/XUI/#loggedOut/`, {
+                waitUntil: "domcontentloaded"
+            });
+
+            const underlying = page.locator("[data-return-to-login-page]");
+            await expect(underlying).toBeVisible();
+
+            await openBackgroundLogin(page);
+            await waitForDependency(page, "RememberLogin");
+
+            await page.evaluate(() => {
+                window.location.hash = "sessionExpired/";
+            });
+
+            await advanceToTimeout(page);
+
+            await expectTimeout(page, page.locator(".login-dialog"));
+            await expect(underlying).toBeVisible();
+
+            held.release();
+            await page.waitForFunction(() => window.loginProbe.completed.some(
+                url => url && url.endsWith("_RememberLogin.html")
+            ));
+            await page.clock.fastForward(1000);
+
+            await expectTimeout(page, page.locator(".login-dialog"));
+            await expect(page.locator(".login-dialog form.login")).toHaveCount(0);
+            await expect(underlying).toBeVisible();
+        } finally {
+            held.release();
+        }
+    });
+
+test("never starts polling after a render timeout", async ({ page }) => {
+    await page.clock.install();
+
+    const held = await holdResource(page, `${PARTIALS}_PollingWait.html`);
+
+    await installLoginProbe(page, {
+        stage: "AuthenticatorPush3",
+        waitTime: "1000"
+    });
+
+    try {
+        await page.goto(LOGIN, { waitUntil: "domcontentloaded" });
+        await held.started;
+        await waitForDependency(page, "PollingWait");
+
+        await advanceToTimeout(page);
+        await expectTimeout(page);
+
+        held.release();
+        await page.waitForFunction(() => window.loginProbe.completed.some(
+            url => url && url.endsWith("_PollingWait.html")
+        ));
+        await page.clock.fastForward(30000);
+
+        await expectTimeout(page);
+        expect(await page.evaluate(() => window.loginProbe.polls)).toBe(0);
+        await expect(page.locator(".awaiting-response")).toHaveCount(0);
+    } finally {
+        held.release();
+    }
+});
+
+test("keeps a local retry action while failure-page assets are stalled",
+    async ({ page }) => {
+        await page.clock.install();
+
+        const partial = await holdResource(
+            page, `${PARTIALS}_RememberLogin.html`
+        );
+        const failure = await holdResource(page, FAILURE);
+        const scripts = [];
+        page.on("request", request => {
+            if (new URL(request.url()).pathname.endsWith("/LoginFailureView.js")) {
+                scripts.push(request.url());
+            }
+        });
+
+        await installLoginProbe(page);
+
+        try {
+            await page.goto(LOGIN, { waitUntil: "domcontentloaded" });
+            await partial.started;
+            await waitForDependency(page, "RememberLogin");
+
+            partial.release(503);
+
+            await expect(page).toHaveURL(/#failedLogin\/$/);
+            await failure.started;
+
+            const retry = page.getByRole("button", { name: "Try again" });
+            await expect(retry).toBeVisible();
+            expect(scripts).toEqual([]);
+
+            await page.clock.fastForward(15000);
+
+            await expect(retry).toBeVisible();
+            await expect(retry).toBeEnabled();
+
+            await Promise.all([
+                page.waitForEvent("domcontentloaded"),
+                retry.click()
+            ]);
+
+            await expectLoginForm(page);
+        } finally {
+            partial.release();
+            failure.release();
         }
     });
