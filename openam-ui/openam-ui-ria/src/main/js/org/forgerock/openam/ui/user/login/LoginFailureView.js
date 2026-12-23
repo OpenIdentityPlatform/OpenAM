@@ -30,37 +30,36 @@ define([
         template: "templates/openam/ReturnToLoginTemplate.html",
         baseTemplate: "templates/common/LoginBaseTemplate.html",
         data: {},
-        render () {
-            SessionToken.remove();
-            AuthenticationToken.remove();
+        showRetry () {
+            const hash = Router.getCurrentHash();
+            const route = Router.configuration.routes.loginFailure;
+            if (Router.currentRoute !== route || hash.search(route.url) !== 0) {
+                return;
+            }
 
             if (this._failureRender) {
                 this._failureRender.removePanel();
             }
 
             const params = URIUtils.getCurrentFragmentQueryString();
-            this.data.params = params ? `&${params}` : "";
-            this.data.title = $.t("openam.authentication.unavailable");
-
-            const hash = Router.getCurrentHash();
-            const route = Router.currentRoute;
-            const generation = {};
+            const generation = { params: params ? `&${params}` : "" };
             this._failureRender = generation;
 
-            const current = () => this._failureRender === generation &&
+            generation.current = () => this._failureRender === generation &&
                 Router.currentRoute === route && Router.getCurrentHash() === hash;
 
             const retry = () => {
-                window.history.replaceState(window.history.state, "", `#login/${this.data.params}`);
+                window.history.replaceState(window.history.state, "", `#login/${generation.params}`);
                 window.location.reload();
             };
 
             const panel = loginRendering.error(retry, false);
+            generation.panel = panel;
             // The base template replaces the wrapper's contents before the failure template is ready.
             $("#wrapper").after(panel);
 
             const onNavigation = () => {
-                if (!current()) {
+                if (!generation.current()) {
                     generation.removePanel();
                 }
             };
@@ -74,12 +73,24 @@ define([
             };
 
             $(window).on("hashchange", onNavigation);
+            return generation;
+        },
+        render () {
+            const generation = this._failureRender || this.showRetry();
+            if (!generation || !generation.current()) {
+                return;
+            }
 
-            loginRendering.render(this, current)
+            SessionToken.remove();
+            AuthenticationToken.remove();
+            this.data.params = generation.params;
+            this.data.title = $.t("openam.authentication.unavailable");
+
+            loginRendering.render(this, generation.current)
                 .done(generation.removePanel)
                 .fail(() => {
-                    if (current()) {
-                        panel.trigger("focus");
+                    if (generation.current()) {
+                        generation.panel.trigger("focus");
                     } else {
                         generation.removePanel();
                     }

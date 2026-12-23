@@ -598,28 +598,35 @@ for (const phase of ["session lookup", "goto validation"]) {
                 const service = user("services/AuthNService");
                 const token = user("login/tokens/SessionToken");
                 const invoker = main("ServiceInvoker");
-                const getToken = token.get;
-                const restCall = invoker.restCall;
                 const identity = $.Deferred();
                 const gate = $.Deferred();
                 const lookup = phase === "session lookup";
                 const method = lookup ? "getLoggedUser" : "setSuccessURL";
                 const original = helper[method];
 
-                service.submitRequirements = () => $.Deferred().resolve({
+                // Navigation can immediately use the same services for an HttpOnly session check.
+                const respondOnce = (object, key, response) => {
+                    const method = object[key];
+                    object[key] = () => {
+                        object[key] = method;
+                        return response;
+                    };
+                };
+                respondOnce(service, "submitRequirements", $.Deferred().resolve({
                     tokenId: "example", successUrl: "/fallback"
-                });
-                token.get = () => "example";
-                invoker.restCall = () => identity;
-                user("services/SessionService").updateSessionInfo = () =>
-                    lookup ? gate : $.Deferred().resolve({ username: "example" });
-                user("UserModel").fetchById = () => $.Deferred().resolve({});
-                service.validateGotoUrl = () => gate;
+                }));
+                respondOnce(token, "get", "example");
+                respondOnce(invoker, "restCall", identity);
+                respondOnce(user("services/SessionService"), "updateSessionInfo",
+                    lookup ? gate : $.Deferred().resolve({ username: "example" }));
+                if (!lookup) {
+                    respondOnce(user("UserModel"), "fetchById", $.Deferred().resolve({}));
+                    respondOnce(service, "validateGotoUrl", gate);
+                }
 
                 helper[method] = function () {
+                    helper[method] = original;
                     const result = original.apply(this, arguments);
-                    token.get = getToken;
-                    invoker.restCall = restCall;
                     window.finishPoll = async outcome => {
                         if (result.state() !== "pending") {
                             throw new Error(`Poll ${phase} completed before release`);
@@ -659,6 +666,60 @@ for (const phase of ["session lookup", "goto validation"]) {
             await expect(page).toHaveURL(/#loggedOut\/$/);
         });
     }
+}
+
+for (const session of ["unchanged", "logged out", "replaced"]) {
+    test(`checks the ${session} session for late identity after a successful poll`, async ({ page }) => {
+        await page.goto(LOGIN);
+        await expectLoginForm(page);
+
+        const locale = await page.evaluate(async session => {
+            const $ = window.require("jquery");
+            const user = name => window.require("org/forgerock/openam/ui/user/" + name);
+            const main = name => window.require("org/forgerock/commons/ui/common/main/" + name);
+            const configuration = main("Configuration");
+            const router = main("Router");
+            const helper = user("login/RESTLoginHelper");
+            const model = user("UserModel");
+            const store = window.require("store/index").default;
+            const actions = window.require("store/actions/creators");
+            const info = { username: "example", realm: "/", sessionHandle: "accepted" };
+            const identity = $.Deferred();
+
+            user("services/AuthNService").submitRequirements = () => $.Deferred().resolve({
+                tokenId: "example", successUrl: "/fallback"
+            });
+            user("login/tokens/SessionToken").get = () => "example";
+            main("ServiceInvoker").restCall = () => identity;
+            user("services/SessionService").updateSessionInfo = () => {
+                store.dispatch(actions.sessionAddInfo(info));
+                return $.Deferred().resolve(info);
+            };
+            model.fetchById = () => $.Deferred().resolve(model);
+
+            const isCurrentPoll = () => router.getCurrentHash() === "login/";
+            await new Promise((resolve, reject) => {
+                helper.login({ isCurrentPoll, suppressSpinner: true }, () => {
+                    router.navigate("profile/");
+                    resolve();
+                }, reject);
+            });
+
+            configuration.globalData.auth.fullLoginURL = "/login?locale=current";
+            if (session === "logged out") {
+                configuration.setProperty("loggedUser", null);
+            } else if (session === "replaced") {
+                // The same UserModel instance represents a different session.
+                store.dispatch(actions.sessionAddInfo({ ...info, sessionHandle: "new" }));
+            }
+            identity.resolve({ fullLoginURL: "/login?locale=accepted" });
+            await identity;
+            return helper.getSuccessfulLoginUrlParams().locale;
+        }, session);
+
+        await expect(page).toHaveURL(/#profile\/$/);
+        expect(locale).toBe(session === "unchanged" ? "accepted" : "current");
+    });
 }
 
 test("preserves polling deadlines and the existing polling form",
@@ -720,6 +781,35 @@ async function openBackgroundLogin(page) {
         }, reject);
     }));
 }
+
+test("opens a fresh background dialog for the same polling stage", async ({ page }) => {
+    await page.clock.install();
+    await installLoginProbe(page, { stage: "AuthenticatorPush3", waitTime: "10000" });
+    await page.goto(`${OPENAM_BASE}/XUI/#loggedOut/`, { waitUntil: "domcontentloaded" });
+    const link = page.locator("[data-return-to-login-page]");
+    await expect(link).toBeVisible();
+
+    await openBackgroundLogin(page);
+    const form = page.locator(".login-dialog .awaiting-response");
+    await expect(form).toBeVisible();
+    await page.evaluate(() => {
+        const user = name => window.require("org/forgerock/openam/ui/user/" + name);
+        const helper = user("login/RESTLoginHelper");
+        const login = helper.login;
+        helper.login = (params, success) => {
+            helper.login = login;
+            success(user("UserModel"));
+            user("services/AuthNService").resetProcess();
+        };
+    });
+    await page.clock.fastForward(10001);
+    await expect(form).toHaveCount(0);
+
+    await openBackgroundLogin(page);
+    await expect(form).toBeVisible();
+    await expect(link).toBeVisible();
+    await expect(page).toHaveURL(/#loggedOut\/$/);
+});
 
 test("renders background login without replacing the underlying view",
     async ({ page }) => {
@@ -1097,6 +1187,65 @@ test("never starts polling after a render timeout", async ({ page }) => {
         held.release();
     }
 });
+
+test("offers retry during the failure session check and ignores it after navigation",
+    async ({ page }) => {
+        await page.clock.install();
+        const partial = await holdResource(page, `${PARTIALS}_RememberLogin.html`);
+        await installLoginProbe(page);
+
+        try {
+            await page.goto(LOGIN, { waitUntil: "domcontentloaded" });
+            await partial.started;
+            await waitForDependency(page, "RememberLogin");
+            await page.evaluate(() => {
+                const common = name => window.require("org/forgerock/commons/ui/common/" + name);
+                const config = common("SiteConfigurator");
+                const configure = config.configurePage;
+                config.configurePage = () => {
+                    config.configurePage = configure;
+                    const gate = window.require("jquery").Deferred();
+                    common("main/SpinnerManager").showSpinner(10);
+                    window.releaseFailureCheck = () => new Promise(resolve => {
+                        const login = name => window.require("org/forgerock/openam/ui/user/login/" + name);
+                        const failure = login("LoginFailureView");
+                        const render = failure.render;
+                        const effects = [];
+                        login("tokens/SessionToken").remove = () => effects.push("session");
+                        login("tokens/AuthenticationToken").remove = () => effects.push("authentication");
+                        login("loginRendering").render = () => {
+                            effects.push("render");
+                            return window.require("jquery").Deferred();
+                        };
+                        failure.render = function () {
+                            render.apply(this, arguments);
+                            resolve(effects);
+                        };
+                        gate.resolve();
+                    });
+                    return gate;
+                };
+            });
+            partial.release(503);
+            await page.waitForFunction(() => Boolean(window.releaseFailureCheck));
+            await expect(page).toHaveURL(/#failedLogin\/$/);
+            await page.clock.fastForward(16000);
+            const retry = page.getByRole("button", { name: "Try again" });
+            await retry.click({ trial: true });
+
+            await page.evaluate(() => {
+                window.location.hash = "loggedOut/";
+            });
+            const link = page.locator("[data-return-to-login-page]");
+            await expect(link).toBeVisible();
+            await expect(retry).toHaveCount(0);
+            expect(await page.evaluate(() => window.releaseFailureCheck())).toEqual([]);
+            await expect(link).toBeVisible();
+            await expect(page).toHaveURL(/#loggedOut\/$/);
+        } finally {
+            partial.release();
+        }
+    });
 
 test("keeps a local retry action while failure-page assets are stalled",
     async ({ page }) => {

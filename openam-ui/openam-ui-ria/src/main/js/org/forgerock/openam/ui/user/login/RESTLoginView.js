@@ -29,6 +29,7 @@ define([
     "handlebars",
     "org/forgerock/commons/ui/common/main/i18nManager",
     "org/forgerock/commons/ui/common/components/Messages",
+    "org/forgerock/openam/ui/user/login/LoginFailureView",
     "org/forgerock/openam/ui/user/login/RESTLoginHelper",
     "org/forgerock/openam/ui/common/util/isRealmChanged",
     "org/forgerock/commons/ui/common/main/Router",
@@ -42,8 +43,8 @@ define([
     "org/forgerock/openam/ui/user/login/tokens/SessionToken",
     "store/index"
 ], ($, _, AbstractView, AuthNService, BootstrapDialog, Configuration, Constants, CookieHelper, EventManager, Form2js,
-    Handlebars, i18nManager, Messages, RESTLoginHelper, isRealmChanged, Router, SessionManager, UIUtils,
-    URIUtils, loginRendering, logout, query, gotoUrl, SessionToken, store) => {
+    Handlebars, i18nManager, Messages, LoginFailureView, RESTLoginHelper, isRealmChanged, Router, SessionManager,
+    UIUtils, URIUtils, loginRendering, logout, query, gotoUrl, SessionToken, store) => {
     const LOGIN_RENDER_TIMEOUT_MS = 15000;
 
     isRealmChanged = isRealmChanged.default;
@@ -259,6 +260,8 @@ define([
         );
 
         routeToLoginUnavailable(`/${params}`);
+        // Page configuration can wait indefinitely for a session check before calling render.
+        LoginFailureView.showRetry();
     }
 
     /**
@@ -723,6 +726,7 @@ define([
                     if (attempt.background) {
                         attempt.dialogTarget = $("<div>");
                         attempt.dialog = showLoginDialog(attempt.dialogTarget);
+                        attempt.dialog.getModal().one("hidden.bs.modal", () => invalidateAttempt(self, attempt));
                     }
 
                     return loginRendering.render(self, current, attempt.dialogTarget);

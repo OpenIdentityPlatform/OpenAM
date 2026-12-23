@@ -32,10 +32,16 @@ define([
     "org/forgerock/openam/ui/user/login/logout",
     "org/forgerock/openam/ui/common/util/uri/query",
     "org/forgerock/openam/ui/user/login/gotoUrl",
-    "org/forgerock/openam/ui/common/util/uri/redirectUrl"
+    "org/forgerock/openam/ui/common/util/uri/redirectUrl",
+    "store/index"
 ], ($, _, AbstractConfigurationAware, Configuration, ServiceInvoker, ViewManager, Constants, URIUtils,
-    fetchUrl, SessionToken, AuthNService, SessionService, UserModel, logout, query, gotoUrl, redirectUrl) => {
+    fetchUrl, SessionToken, AuthNService, SessionService, UserModel, logout, query, gotoUrl, redirectUrl, store) => {
     var obj = new AbstractConfigurationAware();
+
+    function currentSession () {
+        const session = store.default.getState().session;
+        return session.sessionHandle || session;
+    }
 
     // RESTLoginView#handleParams has stored the gotoOnFail of the address bar as it stands, and CommonConfig
     // (EVENT_LOGIN_REQUEST, in commons-ui) sends a failed login to it unless it is replaced here, so only the
@@ -91,19 +97,32 @@ define([
                     return;
                 }
                 if (SessionToken.isAuthenticated(result)) {
+                    // idFromSession runs independently and may finish after success closes the login view.
+                    // UserModel is a singleton, so the accepted session must still match too.
+                    let accepted;
+                    const ownsLookup = () => {
+                        if (!accepted) {
+                            return isCurrentPoll();
+                        }
+                        return Configuration.loggedUser === accepted.user && currentSession() === accepted.session;
+                    };
                     obj.getLoggedUser(function (user) {
                         if (isStalePoll()) {
                             return;
                         }
+                        const session = isCurrentPoll && currentSession();
                         Configuration.setProperty("loggedUser", user);
                         self.setSuccessURL(result.tokenId, result.successUrl, isCurrentPoll).then(() => {
                             if (isStalePoll()) {
                                 return;
                             }
+                            if (isCurrentPoll) {
+                                accepted = { user, session };
+                            }
                             successCallback(user);
                             AuthNService.resetProcess();
                         });
-                    }, loginFailed, isCurrentPoll);
+                    }, loginFailed, isCurrentPoll && ownsLookup);
                 } else if (result.hasOwnProperty("authId")) {
                     // re-render login form for next set of required inputs
                     if (ViewManager.currentView === "LoginView") {
