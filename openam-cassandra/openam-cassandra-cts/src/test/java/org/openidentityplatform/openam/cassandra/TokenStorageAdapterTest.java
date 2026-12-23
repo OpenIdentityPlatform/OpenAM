@@ -16,6 +16,7 @@
 package org.openidentityplatform.openam.cassandra;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -33,6 +34,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Calendar;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.stream.Collectors;
 
@@ -42,6 +44,7 @@ import org.forgerock.openam.cts.api.filter.TokenFilterBuilder;
 import org.forgerock.openam.cts.api.tokens.Token;
 import org.forgerock.openam.sm.datalayer.api.ConnectionFactory;
 import org.forgerock.openam.sm.datalayer.api.DataLayerException;
+import org.forgerock.openam.sm.datalayer.api.query.PartialToken;
 import org.forgerock.openam.tokens.CoreTokenField;
 import org.forgerock.openam.tokens.TokenType;
 import org.forgerock.util.Options;
@@ -55,6 +58,7 @@ import com.datastax.oss.driver.api.core.CqlSession;
 import com.datastax.oss.driver.api.core.cql.BoundStatement;
 import com.datastax.oss.driver.api.core.cql.PreparedStatement;
 import com.datastax.oss.driver.api.core.cql.ResultSet;
+import com.datastax.oss.driver.api.core.cql.Row;
 import com.datastax.oss.driver.api.core.cql.SimpleStatement;
 import com.google.inject.Binder;
 
@@ -67,6 +71,33 @@ public class TokenStorageAdapterTest {
 	public void resetAdapterState() {
 		TokenStorageAdapter.static_statement_update = null;
 		TokenStorageAdapter.connectionFactory = null;
+	}
+
+	@Test
+	public void partialTokenWithIdAndTypeConvertsToToken() {
+		Row row = mock(Row.class);
+		when(row.getString(CoreTokenField.TOKEN_ID.toString())).thenReturn("d1");
+		when(row.getString(CoreTokenField.TOKEN_TYPE.toString())).thenReturn("STS");
+
+		PartialToken result = TokenStorageAdapter.Row2ParitalToken(
+				Set.of(CoreTokenField.TOKEN_ID, CoreTokenField.TOKEN_TYPE), row);
+
+		assertTrue(result.canConvertToToken());
+		Token token = result.toToken();
+		assertEquals("d1", token.getTokenId());
+		assertSame(TokenType.STS, token.getType());
+	}
+
+	@Test
+	public void partialTokenOmitsMissingTokenType() {
+		Row row = mock(Row.class);
+		when(row.getString(CoreTokenField.TOKEN_ID.toString())).thenReturn("d1");
+
+		PartialToken result = TokenStorageAdapter.Row2ParitalToken(
+				Set.of(CoreTokenField.TOKEN_ID, CoreTokenField.TOKEN_TYPE), row);
+
+		assertEquals(Set.of(CoreTokenField.TOKEN_ID), result.getFields());
+		assertFalse(result.canConvertToToken());
 	}
 
 	@Test

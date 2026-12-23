@@ -472,7 +472,10 @@ public class TokenStorageAdapter implements org.forgerock.openam.sm.datalayer.ap
 		final Map<CoreTokenField, Object> res = new HashMap<CoreTokenField, Object>();
 		for (CoreTokenField field : fields) {
 			Object value = null;
-			if (CoreTokenFieldTypes.isCalendar(field)) {
+			if (field == CoreTokenField.TOKEN_TYPE) {
+				String type = row.getString(field.toString());
+				value = type == null ? null : TokenType.valueOf(type);
+			} else if (CoreTokenFieldTypes.isCalendar(field)) {
 				final Instant d = row.getInstant(field.toString());
 				if (d != null) {
 					value = Calendar.getInstance();
