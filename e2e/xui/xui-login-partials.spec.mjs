@@ -387,6 +387,72 @@ for (const generic of [false, true]) {
         });
 }
 
+for (const generic of [false, true]) {
+    test(`shares a pending form partial required by the ${generic ? "generic" : "stage"} login template`,
+        async ({ page }) => {
+            const url = "partials/form/_AutoCompleteOffFix.html";
+            const held = await holdResource(page, `/XUI/${url}`);
+            await page.route(url => url.pathname.endsWith(`${AUTHN}DataStore1.html`) || url.pathname.endsWith(GENERIC),
+                async route => {
+                    const response = await route.fetch();
+                    const body = (await response.text()).replace('<fieldset class="row">',
+                        '<fieldset class="row">{{> form/_AutoCompleteOffFix }}');
+                    await route.fulfill({ response, body });
+                });
+            if (generic) {
+                await missingStage(page, "DataStore1");
+            }
+            await installLoginProbe(page);
+
+            try {
+                await page.goto(LOGIN, { waitUntil: "domcontentloaded" });
+                await held.started;
+                await page.waitForFunction(url => {
+                    const probe = window.loginProbe;
+                    return probe && (probe.loads.includes(url) || probe.compiles.length || probe.settlements.length);
+                }, url);
+                expect(await page.evaluate(() => window.loginProbe.compiles)).toEqual([]);
+                await expect(page).toHaveURL(LOGIN);
+                held.release();
+
+                await expectLoginForm(page);
+                await expect(page.locator("form.login #badFireFoxBad")).toHaveCount(1);
+                const records = await page.evaluate(() => window.loginProbe.compiles);
+                expect(records[0].url).toBe(generic
+                    ? "templates/openam/RESTLoginTemplate.html" : "templates/openam/authn/DataStore1.html");
+                for (const record of records) {
+                    expect(record.registered).toContain("form/_AutoCompleteOffFix");
+                }
+                expect(held.requests).toBe(1);
+            } finally {
+                held.release();
+            }
+        });
+}
+
+test("lets other views retry a failed shared preload while login is pending", async ({ page }) => {
+    const held = await holdResource(page, "/XUI/partials/form/_AutoCompleteOffFix.html");
+    const stage = await holdResource(page, `${AUTHN}DataStore1.html`);
+    try {
+        const failed = page.waitForResponse(response =>
+            response.url().includes("/partials/form/_AutoCompleteOffFix.html") && response.status() === 503
+        );
+        await page.goto(LOGIN, { waitUntil: "domcontentloaded" });
+        await Promise.all([held.started, stage.started]);
+        held.release(503);
+        await failed;
+        await page.waitForFunction(() => window.require("jquery").active === 1);
+        await page.evaluate(() => window.require("org/forgerock/commons/ui/common/util/UIUtils")
+            .preloadPartial("partials/form/_AutoCompleteOffFix.html"));
+        expect(held.requests).toBe(2);
+        stage.release();
+        await expectLoginForm(page);
+    } finally {
+        held.release();
+        stage.release();
+    }
+});
+
 for (const parent of ["stage", "generic", "callback"]) {
     test(`waits for nested partials in a themed ${parent} template`, async ({ page }) => {
         const held = await holdResource(page, `${PARTIALS}_RememberLogin.html`);
@@ -1473,6 +1539,41 @@ test("never starts polling after a render timeout", async ({ page }) => {
         held.release();
     }
 });
+
+for (const throughLogin of [false, true]) {
+    test(`keeps retry across failure route aliases ${throughLogin ? "after a partial failure" : "on direct entry"}`,
+        async ({ page }) => {
+            const failure = await holdResource(page, FAILURE);
+            const params = throughLogin ? "&locale=en" : "";
+            if (throughLogin) {
+                await page.route(url => url.pathname.endsWith(`${PARTIALS}_RememberLogin.html`),
+                    route => route.fulfill({ status: 503, body: "" }));
+            }
+
+            try {
+                const start = throughLogin ? LOGIN : `${OPENAM_BASE}/XUI/#failedLogin/`;
+                await page.goto(start + params, { waitUntil: "domcontentloaded" });
+                await failure.started;
+                await expect(page).toHaveURL(`${OPENAM_BASE}/XUI/#failedLogin/${params}`);
+                const retry = page.getByRole("button", { name: "Try again" });
+                await expect(retry).toBeVisible();
+                await page.evaluate(params => new Promise(resolve => {
+                    window.addEventListener("hashchange", () => resolve(), { once: true });
+                    window.location.hash = `failedLogin${params}`;
+                }), params);
+                await expect(retry).toBeVisible();
+                failure.release();
+
+                const link = page.locator("[data-return-to-login-page]");
+                await expect(link).toBeVisible();
+                await expect(link).toHaveAttribute("href", `#login/${params}`);
+                await expect(retry).toHaveCount(0);
+                expect(failure.requests).toBe(1);
+            } finally {
+                failure.release();
+            }
+        });
+}
 
 test("only the latest matching failure render owns the retry action", async ({ page }) => {
     await page.goto(`${OPENAM_BASE}/XUI/#failedLogin/&goto=%2Fcurrent`);

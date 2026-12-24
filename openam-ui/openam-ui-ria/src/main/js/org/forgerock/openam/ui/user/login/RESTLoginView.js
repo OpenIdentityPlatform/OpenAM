@@ -129,14 +129,7 @@ define([
     }
 
     function loginRouteArguments () {
-        const hash = URIUtils.getCurrentFragment();
-        const route = Router.configuration.routes.login;
-        // ViewManager rebinds the same login for aliases such as #login and #login/.
-        // Check the fragment too, since the router may still point at login during navigation.
-        if (Router.currentRoute === route && hash.search(route.url) === 0) {
-            return Router.applyDefaultParameters(route, Router.extractParameters(route, hash));
-        }
-        return hash;
+        return loginRendering.routeArguments(Router.configuration.routes.login) || URIUtils.getCurrentFragment();
     }
 
     function loginContext () {
@@ -425,13 +418,11 @@ define([
         // Only selected branches call these local placeholders. Replace each one with its
         // loaded partial so the next pass can discover nested calls with their actual context.
         _.each(UIUtils.configuration.partialUrls, (url) => {
-            if (_.startsWith(url, "partials/login/")) {
-                const name = url.slice("partials/".length, -".html".length);
-                partials[name] = () => {
-                    missing[name] = url;
-                    return "";
-                };
-            }
+            const name = url.replace(/(^partials\/)|(\.html$)/g, "");
+            partials[name] = () => {
+                missing[name] = url;
+                return "";
+            };
         });
 
         return () => {
@@ -439,7 +430,7 @@ define([
             if (_.isEmpty(missing)) {
                 return null;
             }
-            return $.when(..._.map(missing, (url, name) => UIUtils.preloadPartial(url).then(() => {
+            return $.when(..._.map(missing, (url, name) => UIUtils.preloadPartial(url, true).then(() => {
                 partials[name] = Handlebars.partials[name];
                 delete missing[name];
             })));

@@ -20,9 +20,21 @@ define([
     "ThemeManager",
     "org/forgerock/commons/ui/common/main/Configuration",
     "org/forgerock/commons/ui/common/main/EventManager",
+    "org/forgerock/commons/ui/common/main/Router",
     "org/forgerock/commons/ui/common/util/Constants",
-    "org/forgerock/commons/ui/common/util/UIUtils"
-], ($, _, ThemeManager, Configuration, EventManager, Constants, UIUtils) => {
+    "org/forgerock/commons/ui/common/util/UIUtils",
+    "org/forgerock/commons/ui/common/util/URIUtils"
+], ($, _, ThemeManager, Configuration, EventManager, Router, Constants, UIUtils, URIUtils) => {
+
+    function routeArguments (route) {
+        // ViewManager rebinds aliases with the same defaulted arguments. Check the fragment
+        // too, since the router may still point at the previous route during navigation.
+        const hash = URIUtils.getCurrentFragment();
+        if (Router.currentRoute !== route || hash.search(route.url) !== 0) {
+            return null;
+        }
+        return Router.applyDefaultParameters(route, Router.extractParameters(route, hash));
+    }
 
     function rejected () {
         return $.Deferred().reject().promise();
@@ -112,5 +124,5 @@ define([
         return panel;
     }
 
-    return { render, error };
+    return { routeArguments, render, error };
 });

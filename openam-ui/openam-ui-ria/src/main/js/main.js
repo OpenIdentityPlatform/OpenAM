@@ -191,6 +191,7 @@ require([
     "ThemeManager",
     "jquery",
     "LoginView",
+    "org/forgerock/commons/ui/common/main/Configuration",
 
     // other modules that are necessary to include to startup the app
     "org/forgerock/openam/ui/user/login/LoginFailureView",
@@ -203,7 +204,7 @@ require([
     "org/forgerock/openam/ui/main",
     "config/main",
     "store/index"
-], (Constants, EventManager, UIUtils, ThemeManager, $, LoginView) => {
+], (Constants, EventManager, UIUtils, ThemeManager, $, LoginView, Configuration) => {
     const preloadPartial = UIUtils.preloadPartial;
     let pending = Object.create(null);
 
@@ -214,9 +215,42 @@ require([
         delete LoginView._initialPartialFailures;
     };
 
-    UIUtils.preloadPartial = function (url) {
-        if (url.indexOf("partials/login/") !== 0) {
-            return preloadPartial.call(UIUtils, url);
+    function trackPartial (key, request) {
+        const generation = pending;
+        const failures = LoginView._initialPartialFailures;
+        generation[key] = request;
+
+        request.fail((error) => {
+            if (generation === pending &&
+                failures &&
+                LoginView._initialPartialFailures === failures &&
+                generation[key] === request) {
+                failures[key] = error;
+            }
+        });
+
+        request.always(() => {
+            if (generation[key] === request) {
+                delete generation[key];
+            }
+        });
+
+        return request;
+    }
+
+    UIUtils.preloadPartial = function (url, forLogin) {
+        if (forLogin !== true && url.indexOf("partials/login/") !== 0) {
+            // Observe configured shared preloads for login. Other views still receive the
+            // original request and can retry regardless of the login failure cache.
+            const request = preloadPartial.call(UIUtils, url);
+            const theme = Configuration.globalData.theme;
+            const failures = LoginView._initialPartialFailures;
+            if (failures && theme && UIUtils.configuration.partialUrls.indexOf(url) !== -1) {
+                const key = `${theme.path || ""}${url}`;
+                delete failures[key];
+                trackPartial(key, request);
+            }
+            return request;
         }
 
         const generation = pending;
@@ -237,25 +271,7 @@ require([
                 return $.Deferred().reject(failures[key]).promise();
             }
 
-            const request = preloadPartial.call(UIUtils, url);
-            generation[key] = request;
-
-            request.fail((error) => {
-                if (generation === pending &&
-                    failures &&
-                    LoginView._initialPartialFailures === failures &&
-                    generation[key] === request) {
-                    failures[key] = error;
-                }
-            });
-
-            request.always(() => {
-                if (generation[key] === request) {
-                    delete generation[key];
-                }
-            });
-
-            return request;
+            return trackPartial(key, preloadPartial.call(UIUtils, url));
         });
     };
 

@@ -18,30 +18,29 @@
 
 define([
     "jquery",
+    "lodash",
     "org/forgerock/commons/ui/common/main/AbstractView",
     "org/forgerock/commons/ui/common/main/Router",
     "org/forgerock/commons/ui/common/util/URIUtils",
     "org/forgerock/openam/ui/user/login/loginRendering",
     "org/forgerock/openam/ui/user/login/tokens/SessionToken",
     "org/forgerock/openam/ui/user/login/tokens/AuthenticationToken"
-], ($, AbstractView, Router, URIUtils, loginRendering, SessionToken, AuthenticationToken) => {
+], ($, _, AbstractView, Router, URIUtils, loginRendering, SessionToken, AuthenticationToken) => {
 
     var LoginFailureView = AbstractView.extend({
         template: "templates/openam/ReturnToLoginTemplate.html",
         baseTemplate: "templates/common/LoginBaseTemplate.html",
         data: {},
         showRetry (args) {
-            const hash = Router.getCurrentHash();
             const route = Router.configuration.routes.loginFailure;
-            if (Router.currentRoute !== route || hash.search(route.url) !== 0) {
+            const expected = loginRendering.routeArguments(route);
+            if (!expected) {
                 return;
             }
 
             // A previous configuration check may finish on the same route with different parameters.
             // Router applies defaults before ViewManager decodes the arguments passed to render.
             if (args) {
-                const raw = Router.extractParameters(route, URIUtils.getCurrentFragment());
-                const expected = Router.applyDefaultParameters(route, raw);
                 if (args.length !== expected.length ||
                     expected.some((value, i) => decodeURIComponent(value || "") !== args[i])) {
                     return;
@@ -57,9 +56,12 @@ define([
             this._failureRender = generation;
 
             generation.current = () => this._failureRender === generation &&
-                Router.currentRoute === route && Router.getCurrentHash() === hash;
+                _.isEqual(loginRendering.routeArguments(route), expected);
 
             const retry = () => {
+                if (!generation.current()) {
+                    return;
+                }
                 window.history.replaceState(window.history.state, "", `#login/${generation.params}`);
                 window.location.reload();
             };
