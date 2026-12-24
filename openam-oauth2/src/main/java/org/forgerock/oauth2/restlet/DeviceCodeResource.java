@@ -42,7 +42,6 @@ import org.forgerock.openam.rest.representations.JacksonRepresentationFactory;
 import org.forgerock.openam.services.baseurl.BaseURLProviderFactory;
 import org.forgerock.openam.utils.StringUtils;
 import org.restlet.Request;
-import org.restlet.data.Reference;
 import org.forgerock.openam.rest.jakarta.servlet.ServletUtils;
 import org.restlet.representation.Representation;
 import org.restlet.resource.Post;
@@ -145,13 +144,7 @@ public class DeviceCodeResource extends ServerResource {
             if (StringUtils.isBlank(verificationUrl)) {
                 final HttpServletRequest servletRequest = ServletUtils.getRequest(restletRequest);
                 final String realm = request.getParameter(OAuth2Constants.Custom.REALM);
-                Reference address = defaultVerificationAddress(baseURLProviderFactory.get(realm).getRootURL(servletRequest),
-                        realm);
-                String acrValues = code.getAcrValues();
-                if (StringUtils.isNotBlank(acrValues)) {
-                    address.addQueryParameter(ACR_VALUES, acrValues);
-                }
-                verificationUrl = address.toString();
+                verificationUrl = baseURLProviderFactory.get(realm).getRootURL(servletRequest) + "/oauth2/device/user";
             }
             result.put(VERIFICATION_URI, verificationUrl);
 
@@ -159,12 +152,6 @@ public class DeviceCodeResource extends ServerResource {
         } catch (OAuth2Exception e) {
             throw new OAuth2RestletException(e.getStatusCode(), e.getError(), e.getMessage(), state);
         }
-    }
-
-    static Reference defaultVerificationAddress(String rootUrl, String realm) {
-        Reference address = new Reference(rootUrl + "/oauth2/device/user");
-        address.addQueryParameter(OAuth2Constants.Custom.REALM, realm);
-        return address;
     }
 
     @Override
