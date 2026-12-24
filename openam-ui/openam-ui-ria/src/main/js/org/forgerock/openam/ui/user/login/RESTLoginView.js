@@ -128,10 +128,21 @@ define([
         return _.some(requirements.callbacks, "type", "PollingWaitCallback");
     }
 
+    function loginRouteArguments () {
+        const hash = URIUtils.getCurrentFragment();
+        const route = Router.configuration.routes.login;
+        // ViewManager rebinds the same login for aliases such as #login and #login/.
+        // Check the fragment too, since the router may still point at login during navigation.
+        if (Router.currentRoute === route && hash.search(route.url) === 0) {
+            return Router.applyDefaultParameters(route, Router.extractParameters(route, hash));
+        }
+        return hash;
+    }
+
     function loginContext () {
         return {
             route: Router.currentRoute,
-            hash: Router.getCurrentHash(),
+            routeArguments: loginRouteArguments(),
             background: Boolean(Configuration.backgroundLogin)
         };
     }
@@ -143,7 +154,7 @@ define([
 
         return !Configuration.backgroundLogin &&
             Router.currentRoute === context.route &&
-            Router.getCurrentHash() === context.hash;
+            _.isEqual(loginRouteArguments(), context.routeArguments);
     }
 
     function isCurrentAttempt (view, attempt) {
@@ -314,34 +325,125 @@ define([
         }
     }
 
-    function requiredPartials (source, data) {
-        const urls = [];
-        const partials = {};
+    function renderCallback (renderOptions) {
+        var result = "", self = this, prompt = "", options, defaultOption, btnClass = "", renderContext;
 
-        // Run the selected template's branches with local placeholders so that dependency
-        // discovery never invokes a missing login partial or changes global registrations.
+        const partialName = callbackPartialName(this);
+
+        if (!partialName) {
+            return new Handlebars.SafeString("");
+        }
+
+        _.find(this.output, function (obj) {
+            if (obj.name === "prompt" && obj.value !== undefined && obj.value.length) {
+                prompt = obj.value.replace(/:$/, "");
+            }
+        });
+
+        function generateId (name) {
+            return _.isEmpty(name) ? "" : _.camelCase(name);
+        }
+
+        renderContext = {
+            id: generateId(this.input.name),
+            index: this.input.index,
+            value: this.input.value,
+            prompt
+        };
+
+        function renderPartial (context) {
+            return _.find(renderOptions.partials || Handlebars.partials, (code, templateName) =>
+                templateName.indexOf(`login/_${partialName}`) !== -1
+            )(_.merge(renderContext, context), renderOptions);
+        }
+
+        switch (this.type) {
+            case "TextOutputCallback":
+                options = {
+                    message: _.find(this.output, { name: "message" }),
+                    type: _.find(this.output, { name: "messageType" })
+                };
+
+                if (partialName === "ScriptTextOutput") {
+                    result += renderPartial({
+                        messageValue: options.message.value
+                    });
+                } else {
+                    result += renderPartial({
+                        typeValue: options.type.value,
+                        messageValue: options.message.value
+                    });
+                }
+                break;
+            case "ConfirmationCallback":
+                options = _.find(this.output, { name: "options" });
+
+                // if there is only one option then mark it as default.
+                defaultOption = options.value.length > 1
+                    ? _.find(this.output, { name: "defaultOption" }) : { "value": 0 };
+
+                _.each(options.value, function (option, key) {
+                    btnClass = (defaultOption && defaultOption.value === key) ? "btn-primary" : "btn-default";
+                    result += renderPartial({
+                        btnClass,
+                        key,
+                        option
+                    });
+                });
+                break;
+            case "ChoiceCallback":
+                options = _.find(this.output, { name: "choices" });
+
+                result += renderPartial({
+                    values: _.map(options.value, function (option, key) {
+                        return {
+                            active: self.input.value === key,
+                            key,
+                            value: option
+                        };
+                    })
+                });
+                break;
+            default:
+                result += renderPartial();
+                break;
+        }
+
+        return new Handlebars.SafeString(result);
+    }
+
+    function discoverPartials (source, data) {
+        const template = Handlebars.compile(source);
+        const missing = {};
+        const partials = {};
+        const helpers = {
+            callbackRender () {
+                return renderCallback.call(this, { helpers, partials });
+            }
+        };
+
+        // Only selected branches call these local placeholders. Replace each one with its
+        // loaded partial so the next pass can discover nested calls with their actual context.
         _.each(UIUtils.configuration.partialUrls, (url) => {
             if (_.startsWith(url, "partials/login/")) {
                 const name = url.slice("partials/".length, -".html".length);
                 partials[name] = () => {
-                    urls.push(url);
+                    missing[name] = url;
                     return "";
                 };
             }
         });
 
-        const helpers = {
-            callbackRender () {
-                const name = callbackPartialName(this);
-                if (name) {
-                    urls.push(`partials/login/_${name}.html`);
-                }
-                return "";
+        return () => {
+            template(data, { helpers, partials });
+            if (_.isEmpty(missing)) {
+                return null;
             }
+            return $.when(..._.map(missing, (url, name) => UIUtils.preloadPartial(url).then(() => {
+                partials[name] = Handlebars.partials[name];
+                delete missing[name];
+            })));
         };
-
-        Handlebars.compile(source)(data, { helpers, partials });
-        return _.uniq(urls);
     }
 
     function selectLoginTemplate (view, template, current) {
@@ -364,7 +466,7 @@ define([
 
                     UIUtils.templates[key] = html;
                     const data = _.extend({}, Configuration.globalData, view.data, { theme });
-                    return { data, urls: requiredPartials(html, data) };
+                    return { data, discover: discoverPartials(html, data) };
                 });
             });
         }
@@ -374,22 +476,29 @@ define([
                 return rejected();
             }
 
-            return dependenciesFor(url).then(({ data, urls }) => {
-                if (!current()) {
-                    return rejected();
-                }
-
+            return dependenciesFor(url).then(({ data, discover }) => {
                 // Only a missing or invalid template selects the fallback. A required partial
                 // that failed to load must reach the render error handler.
-                return $.when(..._.map(urls, (path) => UIUtils.preloadPartial(path))).then(() => {
+                function compileWhenReady () {
                     if (!current()) {
                         return rejected();
+                    }
+
+                    let pending;
+                    try {
+                        pending = discover();
+                    } catch (error) {
+                        return fallback(error);
+                    }
+                    if (pending) {
+                        return pending.then(compileWhenReady);
                     }
 
                     return UIUtils.compileTemplate(url, data).then((compiled) => {
                         return typeof compiled === "string" ? url : fallback();
                     }, fallback);
-                });
+                }
+                return compileWhenReady();
             }, fallback);
         }
 
@@ -840,90 +949,7 @@ define([
     });
 
     Handlebars.registerHelper("callbackRender", function () {
-        var result = "", self = this, prompt = "", options, defaultOption, btnClass = "", renderContext;
-
-        const partialName = callbackPartialName(this);
-
-        if (!partialName) {
-            return new Handlebars.SafeString("");
-        }
-
-        _.find(this.output, function (obj) {
-            if (obj.name === "prompt" && obj.value !== undefined && obj.value.length) {
-                prompt = obj.value.replace(/:$/, "");
-            }
-        });
-
-        function generateId (name) {
-            return _.isEmpty(name) ? "" : _.camelCase(name);
-        }
-
-        renderContext = {
-            id: generateId(this.input.name),
-            index: this.input.index,
-            value: this.input.value,
-            prompt
-        };
-
-        function renderPartial (context) {
-            return _.find(Handlebars.partials, (code, templateName) =>
-                templateName.indexOf(`login/_${partialName}`) !== -1
-            )(_.merge(renderContext, context));
-        }
-
-        switch (this.type) {
-            case "TextOutputCallback":
-                options = {
-                    message: _.find(this.output, { name: "message" }),
-                    type: _.find(this.output, { name: "messageType" })
-                };
-
-                if (partialName === "ScriptTextOutput") {
-                    result += renderPartial({
-                        messageValue: options.message.value
-                    });
-                } else {
-                    result += renderPartial({
-                        typeValue: options.type.value,
-                        messageValue: options.message.value
-                    });
-                }
-                break;
-            case "ConfirmationCallback":
-                options = _.find(this.output, { name: "options" });
-
-                // if there is only one option then mark it as default.
-                defaultOption = options.value.length > 1
-                    ? _.find(this.output, { name: "defaultOption" }) : { "value": 0 };
-
-                _.each(options.value, function (option, key) {
-                    btnClass = (defaultOption && defaultOption.value === key) ? "btn-primary" : "btn-default";
-                    result += renderPartial({
-                        btnClass,
-                        key,
-                        option
-                    });
-                });
-                break;
-            case "ChoiceCallback":
-                options = _.find(this.output, { name: "choices" });
-
-                result += renderPartial({
-                    values: _.map(options.value, function (option, key) {
-                        return {
-                            active: self.input.value === key,
-                            key,
-                            value: option
-                        };
-                    })
-                });
-                break;
-            default:
-                result += renderPartial();
-                break;
-        }
-
-        return new Handlebars.SafeString(result);
+        return renderCallback.call(this, {});
     });
 
     Handlebars.registerHelper("intendedRealmParameter", () => {

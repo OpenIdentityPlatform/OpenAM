@@ -387,6 +387,81 @@ for (const generic of [false, true]) {
         });
 }
 
+for (const parent of ["stage", "generic", "callback"]) {
+    test(`waits for nested partials in a themed ${parent} template`, async ({ page }) => {
+        const held = await holdResource(page, `${PARTIALS}_RememberLogin.html`);
+        const unused = await holdResource(page, `${PARTIALS}_Choice.html`);
+        const callback = parent === "callback";
+        const generic = parent === "generic";
+        const partial = callback ? "Password" : "SelfService";
+        const condition = callback ? "id" : "showRememberLogin";
+
+        await page.route(url => url.pathname.endsWith(`${AUTHN}DataStore1.html`) || url.pathname.endsWith(GENERIC),
+            async route => {
+                const response = await route.fetch();
+                const body = (await response.text()).replace("{{> login/_RememberLogin }}", "");
+                await route.fulfill({ response, body });
+            });
+        if (generic) {
+            await missingStage(page, "DataStore1");
+        }
+        await page.route(url => url.pathname.endsWith(`${PARTIALS}_${partial}.html`), async route => {
+            const response = await route.fetch();
+            const nested = `{{#if ${condition}}}{{> login/_RememberLogin }}{{else}}{{> login/_Choice }}{{/if}}`;
+            await route.fulfill({ response, body: nested + await response.text() });
+        });
+        await installLoginProbe(page);
+
+        try {
+            await page.goto(LOGIN, { waitUntil: "domcontentloaded" });
+            await Promise.all([held.started, unused.started]);
+            await waitForDependency(page, "RememberLogin", generic);
+            expect(await page.evaluate(() => window.loginProbe.compiles)).toEqual([]);
+            held.release();
+
+            await expectLoginForm(page);
+            await assertRegisteredBeforeCompile(page, "RememberLogin", generic);
+            expect(await page.evaluate(() => window.loginProbe.loads)).not.toContain("partials/login/_Choice.html");
+            expect(held.requests).toBe(1);
+            if (!generic) {
+                expect(await page.evaluate(() => window.loginProbe.compiles.map(item => item.url)))
+                    .not.toContain("templates/openam/RESTLoginTemplate.html");
+            }
+        } finally {
+            held.release();
+            unused.release();
+        }
+    });
+}
+
+test("keeps the original render deadline while discovering nested partials", async ({ page }) => {
+    await page.clock.install();
+    const stage = await holdResource(page, `${AUTHN}DataStore1.html`);
+    const nested = await holdResource(page, `${PARTIALS}_Choice.html`);
+    await page.route(url => url.pathname.endsWith(`${PARTIALS}_SelfService.html`),
+        route => route.fulfill({ body: "{{#if showRememberLogin}}{{> login/_Choice }}{{/if}}" }));
+    await installLoginProbe(page);
+
+    try {
+        await page.goto(LOGIN, { waitUntil: "domcontentloaded" });
+        await Promise.all([stage.started, nested.started]);
+        await page.clock.fastForward(10000);
+        stage.release();
+        await waitForDependency(page, "Choice");
+        await advanceToTimeout(page);
+        await expectTimeout(page);
+
+        nested.release();
+        await page.waitForFunction(() => window.loginProbe.completed.includes("partials/login/_Choice.html"));
+        await page.clock.fastForward(1000);
+        await expectTimeout(page);
+        await expect(page.locator("form.login")).toHaveCount(0);
+    } finally {
+        stage.release();
+        nested.release();
+    }
+});
+
 test("renders polling without unrelated login partials", async ({ page }) => {
     const polling = await holdResource(page, `${PARTIALS}_PollingWait.html`);
     const unrelated = await holdResource(page, `${PARTIALS}_SelfService.html`);
@@ -549,15 +624,41 @@ for (const scenario of ["partial-success", "partial-failure", "generic"]) {
     });
 }
 
-for (const stage of ["DataStore1", "AuthenticatorPush3"]) {
-    test(`resumes ${stage} after a redirect back to the same login route`, async ({ page }) => {
+for (const [from, to, phase] of [
+    ["login", "login/", "template"],
+    ["login/", "login", "requirements"],
+    ["login&locale=en", "login/&locale=en", "requirements"],
+    ["login/&locale=en", "login&locale=en", "template"]
+]) {
+    test(`preserves pending ${phase} across #${from} to #${to}`, async ({ page }) => {
+        const suffix = phase === "template" ? `${AUTHN}DataStore1.html` : "/authenticate";
+        const held = await holdResource(page, suffix);
+        try {
+            await page.goto(`${OPENAM_BASE}/XUI/#${from}`, { waitUntil: "domcontentloaded" });
+            await held.started;
+            await page.evaluate(hash => new Promise(resolve => {
+                window.addEventListener("hashchange", () => resolve(), { once: true });
+                window.location.hash = hash;
+            }), to);
+            held.release();
+            await expectLoginForm(page);
+            await expect(page).toHaveURL(`${OPENAM_BASE}/XUI/#${to}`);
+            expect(held.requests).toBe(1);
+        } finally {
+            held.release();
+        }
+    });
+}
+
+for (const [stage, from] of [["DataStore1", "login/"], ["AuthenticatorPush3", "login/"], ["DataStore1", "login"]]) {
+    test(`resumes ${stage} after a redirect from #${from} back to the same login route`, async ({ page }) => {
         const polling = stage === "AuthenticatorPush3";
         const held = await holdResource(page, `${AUTHN}${stage}.html`);
         await page.clock.install();
         await installLoginProbe(page, polling ? { stage, waitTime: "10000" } : {});
 
         try {
-            await page.goto(LOGIN, { waitUntil: "domcontentloaded" });
+            await page.goto(`${OPENAM_BASE}/XUI/#${from}`, { waitUntil: "domcontentloaded" });
             await held.started;
             await page.evaluate(() => {
                 window.location.hash = "profile/details";
