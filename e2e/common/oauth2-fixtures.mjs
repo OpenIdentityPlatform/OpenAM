@@ -215,7 +215,7 @@ export async function ensureOidcClient(adminToken, request, clientId) {
  * Give each worker/run its own provider. No root-realm provider GET/PUT is performed,
  * so this setup cannot overwrite settings being changed by the other OAuth/UMA specs.
  */
-export async function createDeviceRealm(adminToken, request, realm, clientId, owner, clientSettings = {}) {
+export async function createDevicePkceRealm(adminToken, request, realm, clientId, owner) {
   const realmUrl = `${OPENAM_BASE}/json/realms/root/realms/${realm}`;
   const oauthUrl = `${OPENAM_BASE}/oauth2/realms/root/realms/${realm}`;
   const headers = adminHeaders(adminToken, CONFIG_VERSION);
@@ -248,9 +248,8 @@ export async function createDeviceRealm(adminToken, request, realm, clientId, ow
       "com.forgerock.openam.oauth2provider.tokenEndPointAuthMethod": "none",
       isConsentImplied: true,
       sunIdentityServerDeviceStatus: "Active",
-      ...clientSettings,
     },
-  }), "create device client");
+  }), "create PKCE client");
   // A fresh realm must provision its resource owner rather than rely on a root demo account.
   await requireSuccess(await request.post(`${realmUrl}/users?_action=create`, {
     headers: adminHeaders(adminToken, { "Accept-API-Version": "resource=3.0,protocol=2.1" }),
@@ -262,7 +261,7 @@ export async function createDeviceRealm(adminToken, request, realm, clientId, ow
   return { realmUrl, oauthUrl };
 }
 
-export async function deleteDeviceRealm(adminToken, request, realm, username) {
+export async function deleteDevicePkceRealm(adminToken, request, realm, username) {
   // Realm deletion does not remove entries from its shared LDAP identity store.
   if (username) {
     const user = await request.delete(`${OPENAM_BASE}/json/realms/root/realms/${realm}/users/${encodeURIComponent(username)}`, {

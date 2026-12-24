@@ -13,12 +13,11 @@
  *
  * Copyright 2014-2016 ForgeRock AS.
  * Portions Copyrighted 2019 Open Source Solution Technology Corporation
- * Portions Copyright 2025-2026 3A Systems, LLC.
+ * Portions copyright 2025-2026 3A Systems LLC.
  */
 
 package org.forgerock.oauth2.core;
 
-import static com.sun.identity.authentication.service.AuthUtils.FORCE_AUTH;
 import static com.sun.identity.shared.DateUtils.stringToDate;
 import static org.forgerock.oauth2.core.Utils.isEmpty;
 import static org.forgerock.oauth2.core.Utils.splitResponseType;
@@ -89,7 +88,6 @@ import org.forgerock.util.annotations.VisibleForTesting;
 import org.owasp.esapi.errors.EncodingException;
 import org.restlet.Request;
 import org.restlet.data.Form;
-import org.restlet.data.Method;
 import org.restlet.data.Parameter;
 import org.restlet.data.Reference;
 import org.forgerock.openam.rest.jakarta.servlet.ServletUtils;
@@ -152,8 +150,20 @@ public class ResourceOwnerSessionValidator {
         SSOToken token = getResourceOwnerSession(request);
         try {
             if (token != null && ssoTokenManager.isValidToken(token)) {
-                if (!isSessionInRealm(token, request)) {
-                    throw authenticationRequired(request);
+                try {
+                    // As the organization in the token is stored in lowercase, we need to lower case the auth2realm
+                    String auth2Realm = dnWrapper.orgNameToDN(
+                            realmNormaliser.normalise((String) request.getParameter("realm"))).toLowerCase();
+                    String tokenRealm = token.getProperty("Organization");
+
+                    // auth2Realm can't be null as we would have an error earlier
+                    if (!auth2Realm.equals(tokenRealm)){
+                        throw authenticationRequired(request);
+                    }
+                } catch (SSOException e) {
+                    throw new AccessDeniedException(e);
+                } catch (org.forgerock.json.resource.NotFoundException e) {
+                    throw new NotFoundException(e.getMessage());
                 }
 
                 if (openIdPrompt.containsLogin()) {
@@ -209,84 +219,6 @@ public class ResourceOwnerSessionValidator {
             }
         } catch (SSOException | UnsupportedEncodingException | URISyntaxException e) {
             throw new AccessDeniedException(e);
-        }
-    }
-
-    /**
-     * Requires a session in the verification realm before asking for a device's user code.
-     * Client-specific checks such as max_age are performed by {@link #validate} once the code identifies the client.
-     *
-     * @param request the verification request
-     * @throws ResourceOwnerAuthenticationRequired if the browser needs to log in
-     * @throws AccessDeniedException if the session or login URL cannot be used
-     * @throws ServerException if the provider is misconfigured
-     * @throws NotFoundException if the realm or its provider is missing
-     */
-    public void requireSessionForDeviceVerification(OAuth2Request request)
-            throws ResourceOwnerAuthenticationRequired, AccessDeniedException, ServerException, NotFoundException {
-        requireSessionForDeviceVerification(request, null);
-    }
-
-    /** After a device-initiated login, honor the authentication chain on the submitted code. */
-    public void requireSessionForDeviceVerification(OAuth2Request request, String acrValues)
-            throws ResourceOwnerAuthenticationRequired, AccessDeniedException, ServerException, NotFoundException {
-        requireSessionForDeviceVerification(request, acrValues, false);
-    }
-
-    /** A login requested for the submitted code must satisfy its ACR before the user can confirm it. */
-    public void requireSessionForDeviceVerification(OAuth2Request request, String acrValues, boolean acrLoginAttempted)
-            throws ResourceOwnerAuthenticationRequired, AccessDeniedException, ServerException, NotFoundException {
-        requireDeviceSession(request, acrValues, acrLoginAttempted, null, false);
-    }
-
-    /** The initial form can also be shared by the provider in the user's session realm. */
-    public void requireSessionForDeviceForm(OAuth2Request request, URI formAddress, boolean fixedHttpsDestination)
-            throws ResourceOwnerAuthenticationRequired, AccessDeniedException, ServerException, NotFoundException {
-        requireDeviceSession(request, null, false, formAddress, fixedHttpsDestination);
-    }
-
-    private void requireDeviceSession(OAuth2Request request, String acrValues, boolean acrLoginAttempted, URI formAddress,
-            boolean fixedHttpsDestination)
-            throws ResourceOwnerAuthenticationRequired, AccessDeniedException, ServerException, NotFoundException {
-        SSOToken token = getResourceOwnerSession(request);
-        try {
-            if (token == null || !ssoTokenManager.isValidToken(token)) {
-                throw authenticationRequired(request);
-            }
-            if (!isSessionInRealm(token, request)) {
-                if (formAddress == null) {
-                    throw authenticationRequired(request);
-                }
-                String sessionRealm = dnWrapper.orgNameToRealmName(token.getProperty("Organization"));
-                if (!providerSettingsFactory.advertisesVerificationAddress(sessionRealm, formAddress,
-                        fixedHttpsDestination)) {
-                    throw authenticationRequired(request);
-                }
-            }
-            ACRValue requested = isEmpty(acrValues) ? null : chooseBestAcrValue(request, acrValues.split("\\s+"));
-            if (requested != null && !setCurrentAcr(token, request, acrValues)) {
-                if (acrLoginAttempted) {
-                    // The SSO session can change in another tab after the return GET displayed the confirmation.
-                    if (Method.POST.equals(request.getRequest().getMethod())) {
-                        throw authenticationRequired(request, true);
-                    }
-                    throw new AccessDeniedException("Sign in with the required authentication method (" + requested.acr
-                            + ") and restart device verification. If the method is unavailable, contact your administrator.");
-                }
-                throw authenticationRequired(request);
-            }
-        } catch (SSOException | UnsupportedEncodingException | URISyntaxException e) {
-            throw new AccessDeniedException(e);
-        }
-    }
-
-    private boolean isSessionInRealm(SSOToken token, OAuth2Request request) throws SSOException, NotFoundException {
-        try {
-            String realm = realmNormaliser.normalise(request.getParameter(OAuth2Constants.Custom.REALM));
-            // The token stores the organisation DN in lowercase.
-            return dnWrapper.orgNameToDN(realm).toLowerCase().equals(token.getProperty("Organization"));
-        } catch (org.forgerock.json.resource.NotFoundException e) {
-            throw new NotFoundException(e.getMessage());
         }
     }
 
@@ -380,7 +312,7 @@ public class ResourceOwnerSessionValidator {
      * If the user is already logged in when the OAuth2 request comes in with an acr_values parameter, we
      * look to see if they've already matched one. If they have, we set the acr value on the request.
      */
-    private boolean setCurrentAcr(SSOToken token, OAuth2Request request, String acrValuesStr)
+    private void setCurrentAcr(SSOToken token, OAuth2Request request, String acrValuesStr)
             throws NotFoundException, ServerException, SSOException, AccessDeniedException,
             UnsupportedEncodingException, URISyntaxException, ResourceOwnerAuthenticationRequired {
         Set<String> serviceUsedSet = AMAuthUtils.getAuthenticatedServices(token);
@@ -389,7 +321,7 @@ public class ResourceOwnerSessionValidator {
         Map<String, AuthenticationMethod> acrMap = settings.getAcrMapping();
         final Request req = request.getRequest();
 
-        String matchedAcr = null;
+        String matchedAcr = UNMATCHED_ACR_VALUE;
         for (String serviceUsed : serviceUsedSet) {
             for (String acr : acrValues) {
                 if (acrMap.containsKey(acr)) {
@@ -400,8 +332,7 @@ public class ResourceOwnerSessionValidator {
                 }
             }
         }
-        req.getAttributes().put(OAuth2Constants.JWTTokenParams.ACR, matchedAcr == null ? UNMATCHED_ACR_VALUE : matchedAcr);
-        return matchedAcr != null;
+        req.getAttributes().put(OAuth2Constants.JWTTokenParams.ACR, matchedAcr);
     }
 
     private ResourceOwnerAuthenticationRequired authenticationRequired(OAuth2Request request, SSOToken token)
@@ -419,12 +350,6 @@ public class ResourceOwnerSessionValidator {
     private ResourceOwnerAuthenticationRequired authenticationRequired(OAuth2Request request)
             throws AccessDeniedException, URISyntaxException, ServerException, NotFoundException,
             UnsupportedEncodingException {
-        return authenticationRequired(request, false);
-    }
-
-    private ResourceOwnerAuthenticationRequired authenticationRequired(OAuth2Request request, boolean forceAuth)
-            throws AccessDeniedException, URISyntaxException, ServerException, NotFoundException,
-            UnsupportedEncodingException {
         OAuth2ProviderSettings providerSettings = providerSettingsFactory.get(request);
         Template loginUrlTemplate = providerSettings.getCustomLoginUrlTemplate();
 
@@ -435,10 +360,7 @@ public class ResourceOwnerSessionValidator {
         // exactly the shape GHSA-545c-rm35-2jj2 turns on: /oauth2/device/user no longer authorizes anything on
         // a GET, so the code would only survive into the query string of the form served after login, where it
         // could disagree with the code the user then types and get the submission refused.
-        String gotoUrl = request.getLoginReturnUrl();
-        if (gotoUrl == null) {
-            gotoUrl = request.getRequest().getResourceRef().toString();
-        }
+        String gotoUrl = request.<Request>getRequest().getResourceRef().toString();
         String acrValues = request.getParameter(ACR_VALUES);
         String realm = request.getParameter(OAuth2Constants.Custom.REALM);
         String moduleName = request.getParameter(MODULE);
@@ -447,16 +369,10 @@ public class ResourceOwnerSessionValidator {
 
         URI loginUrl;
         if (loginUrlTemplate != null) {
-            // A custom login can be hosted elsewhere. Resolve the device form's local return path
-            // against its public OpenAM login URL before passing it to the template.
-            if (request.getDefaultLoginUrl() != null && gotoUrl.startsWith("/") && !gotoUrl.startsWith("//")) {
-                gotoUrl = new URI(request.getDefaultLoginUrl()).resolve(gotoUrl).toString();
-            }
             loginUrl = buildCustomLoginUrl(loginUrlTemplate, gotoUrl, acrValues, realm, moduleName, serviceName,
-                    locale, forceAuth);
+                    locale);
         } else {
-            loginUrl = buildDefaultLoginUrl(request, gotoUrl, acrValues, realm, moduleName, serviceName, locale,
-                    forceAuth);
+            loginUrl = buildDefaultLoginUrl(request, gotoUrl, acrValues, realm, moduleName, serviceName, locale);
         }
         return new ResourceOwnerAuthenticationRequired(loginUrl);
     }
@@ -472,13 +388,11 @@ public class ResourceOwnerSessionValidator {
     }
 
     private URI buildDefaultLoginUrl(OAuth2Request request, String gotoUrl, String acrValues, String realm,
-            String moduleName, String serviceName, String locale, boolean forceAuth)
-            throws URISyntaxException, ServerException, NotFoundException {
+            String moduleName, String serviceName, String locale) throws URISyntaxException, ServerException,
+            NotFoundException {
 
-        String authURL = request.getDefaultLoginUrl();
-        if (authURL == null) {
-            authURL = getAuthURL(getHttpServletRequest(request.getRequest()));
-        }
+        final Request req = request.getRequest();
+        final String authURL = getAuthURL(getHttpServletRequest(req));
         final URI authURI = new URI(authURL);
         final Reference loginRef = new Reference(authURI);
 
@@ -501,20 +415,15 @@ public class ResourceOwnerSessionValidator {
             loginRef.addQueryParameter(SERVICE, serviceName);
         }
 
-        if (forceAuth) {
-            loginRef.addQueryParameter(FORCE_AUTH, "true");
-        }
         loginRef.addQueryParameter(GOTO, gotoUrl);
 
         return loginRef.toUri();
     }
 
     private URI buildCustomLoginUrl(Template loginUrlTemplate, String gotoUrl, String acrValues, String realm,
-            String moduleName, String serviceName, String locale, boolean forceAuth)
-            throws ServerException, UnsupportedEncodingException {
+            String moduleName, String serviceName, String locale) throws ServerException, UnsupportedEncodingException {
 
-        Map<String, Object> templateData = new HashMap<>();
-        templateData.put("forceAuth", forceAuth);
+        Map<String, String> templateData = new HashMap<>();
         templateData.put("goto", URLEncoder.encode(gotoUrl, StandardCharsets.UTF_8.toString()));
         templateData.put("acrValues",
                 acrValues != null ? URLEncoder.encode(acrValues, StandardCharsets.UTF_8.toString()) : null);
