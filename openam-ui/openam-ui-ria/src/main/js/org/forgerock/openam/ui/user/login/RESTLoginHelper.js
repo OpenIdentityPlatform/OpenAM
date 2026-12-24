@@ -80,7 +80,7 @@ define([
         if (isStalePoll()) {
             return;
         }
-        AuthNService.getRequirements(options).then((requirements) => {
+        AuthNService.getRequirements(options, isCurrentPoll).then((requirements) => {
             if (isStalePoll()) {
                 return;
             }
@@ -92,7 +92,7 @@ define([
                 }
             });
 
-            AuthNService.submitRequirements(populatedRequirements, options).then((result) => {
+            AuthNService.submitRequirements(populatedRequirements, options, isCurrentPoll).then((result) => {
                 if (isStalePoll()) {
                     return;
                 }

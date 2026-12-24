@@ -70,6 +70,7 @@ async function installLoginProbe(page, {
     beforePoll
 } = {}) {
     let installed = false;
+    let initialRequirements;
     let requirements;
 
     await page.route(
@@ -126,8 +127,9 @@ async function installLoginProbe(page, {
                     };
 
                     const compile = ui.compileTemplate;
-                    ui.compileTemplate = function (url) {
-                        if (url && (
+                    ui.compileTemplate = function (url, data) {
+                        // UIUtils uses null data to fetch raw source without compiling it.
+                        if (data !== null && url && (
                             url.startsWith("templates/openam/authn/") ||
                             url === "templates/openam/RESTLoginTemplate.html"
                         )) {
@@ -182,10 +184,10 @@ async function installLoginProbe(page, {
 
             if (!requirements) {
                 const response = await route.fetch();
-                const body = await response.json();
+                initialRequirements = await response.json();
 
                 requirements = {
-                    ...body,
+                    ...initialRequirements,
                     stage,
                     callbacks: [{
                         type: "PollingWaitCallback",
@@ -193,7 +195,11 @@ async function installLoginProbe(page, {
                     }]
                 };
             } else if (beforePoll) {
-                await beforePoll();
+                const response = await beforePoll(route.request(), initialRequirements);
+                if (response) {
+                    await route.fulfill(response);
+                    return;
+                }
             }
 
             await route.fulfill({
@@ -331,6 +337,54 @@ for (const [template, name, generic] of [
             held.release();
         }
     });
+}
+
+for (const generic of [false, true]) {
+    test(`ignores a failed partial omitted by the themed ${generic ? "generic" : "stage"} template`,
+        async ({ page }) => {
+            const theme = "themes/example/";
+            const selected = generic ? GENERIC : `${AUTHN}DataStore1.html`;
+            const failed = [];
+
+            await page.route(url => url.pathname.endsWith("/partials/login/_RememberLogin.html"),
+                async route => {
+                    failed.push(new URL(route.request().url()).pathname);
+                    await route.fulfill({ status: 503, body: "" });
+                });
+            await page.route(url => url.pathname.endsWith(selected.replace("/XUI/", `/XUI/${theme}`)),
+                async route => {
+                    const url = route.request().url().replace(theme, "");
+                    const response = await route.fetch({ url });
+                    const body = (await response.text()).replace("{{> login/_RememberLogin }}", "");
+                    await route.fulfill({ response, body });
+                });
+            if (generic) {
+                await page.route(url => url.pathname.endsWith("/templates/openam/authn/DataStore1.html"),
+                    route => route.fulfill({ status: 404, body: "" }));
+            }
+            await installLoginProbe(page, {
+                beforeAuth: async page => {
+                    const failedToLoad = await page.evaluate(theme => {
+                        const common = name => window.require("org/forgerock/commons/ui/common/" + name);
+                        common("main/Configuration").globalData.theme.path = theme;
+                        return common("util/UIUtils").preloadPartial("partials/login/_RememberLogin.html")
+                            .then(() => false, () => true);
+                    }, theme);
+                    expect(failedToLoad).toBe(true);
+                }
+            });
+
+            await page.goto(LOGIN, { waitUntil: "domcontentloaded" });
+            const form = page.locator("#content form.login");
+            await expect(form).toHaveAttribute("data-stage", "DataStore1");
+            await expect(page.locator(XUI_LOGIN.usernameInput)).toBeVisible();
+            await expect(page.locator(XUI_LOGIN.passwordInput)).toBeVisible();
+            await expect(form.locator("[name=loginRemember]")).toHaveCount(0);
+            await expect(form.locator("[type=submit]").first()).toBeVisible();
+            await assertRegisteredBeforeCompile(page, "Password", generic);
+            expect(failed.some(path => path.includes(theme))).toBe(true);
+            expect(failed.some(path => !path.includes(theme))).toBe(true);
+        });
 }
 
 test("renders polling without unrelated login partials", async ({ page }) => {
@@ -495,6 +549,38 @@ for (const scenario of ["partial-success", "partial-failure", "generic"]) {
     });
 }
 
+for (const stage of ["DataStore1", "AuthenticatorPush3"]) {
+    test(`resumes ${stage} after a redirect back to the same login route`, async ({ page }) => {
+        const polling = stage === "AuthenticatorPush3";
+        const held = await holdResource(page, `${AUTHN}${stage}.html`);
+        await page.clock.install();
+        await installLoginProbe(page, polling ? { stage, waitTime: "10000" } : {});
+
+        try {
+            await page.goto(LOGIN, { waitUntil: "domcontentloaded" });
+            await held.started;
+            await page.evaluate(() => {
+                window.location.hash = "profile/details";
+            });
+            await page.waitForFunction(() => window.loginProbe.settlements.includes("rejected"));
+            await expect(page).toHaveURL(/#login\/$/);
+            held.release();
+
+            if (polling) {
+                await expect(page.locator(".awaiting-response")).toBeVisible();
+                await page.clock.fastForward(10001);
+                await page.waitForFunction(() => window.loginProbe.polls > 0);
+                expect(await page.evaluate(() => window.loginProbe.polls)).toBe(1);
+            } else {
+                await expectLoginForm(page);
+            }
+            await expect(page.locator("[data-login-render-error]")).toHaveCount(0);
+        } finally {
+            held.release();
+        }
+    });
+}
+
 test("does not poll after a required partial fails", async ({ page }) => {
     const held = await holdResource(page, `${PARTIALS}_PollingWait.html`);
 
@@ -525,9 +611,28 @@ test("does not poll after a required partial fails", async ({ page }) => {
     }
 });
 
-test("ignores a submitted poll that returns after navigation",
-    async ({ page }) => {
+test("resumes an active polling loop after a redirect back to login", async ({ page }) => {
+    await page.clock.install();
+    await installLoginProbe(page, { stage: "AuthenticatorPush3", waitTime: "10000" });
+    await page.goto(LOGIN, { waitUntil: "domcontentloaded" });
+    await expect(page.locator(".awaiting-response")).toBeVisible();
+    await page.clock.fastForward(10001);
+    await page.waitForFunction(() => window.loginProbe.settlements.length === 2);
+
+    await page.evaluate(() => {
+        window.location.hash = "profile/details";
+    });
+    await expect(page).toHaveURL(/#login\/$/);
+    await expect.poll(() => page.evaluate(() => window.loginProbe.settlements.length)).toBe(3);
+    await page.clock.fastForward(10001);
+    await expect.poll(() => page.evaluate(() => window.loginProbe.polls)).toBe(2);
+});
+
+for (const scenario of ["navigation", "logout", "a new login"]) {
+    test(`ignores a submitted poll that returns after ${scenario}`, async ({ page }) => {
         await page.clock.install();
+        const newLogin = scenario === "a new login";
+        const logout = scenario === "logout";
         let release;
         const held = new Promise(resolve => {
             release = resolve;
@@ -536,7 +641,12 @@ test("ignores a submitted poll that returns after navigation",
         await installLoginProbe(page, {
             stage: "AuthenticatorPush3",
             waitTime: "10000",
-            beforePoll: () => held
+            beforePoll: (request, initial) => {
+                if (newLogin && request.url().includes("DataStore")) {
+                    return { json: initial };
+                }
+                return held;
+            }
         });
 
         try {
@@ -547,6 +657,12 @@ test("ignores a submitted poll that returns after navigation",
                 const service = window.require(
                     "org/forgerock/openam/ui/user/services/AuthNService"
                 );
+                const call = service.serviceCall;
+                service.serviceCall = function (options) {
+                    service.serviceCall = call;
+                    window.loginProbe.pollOptions = Object.keys(options);
+                    return call.apply(this, arguments);
+                };
                 const submit = service.submitRequirements;
                 service.submitRequirements = function () {
                     const result = submit.apply(this, arguments);
@@ -561,26 +677,57 @@ test("ignores a submitted poll that returns after navigation",
             );
             await page.clock.fastForward(10001);
             await submitted;
+            const pollOptions = await page.evaluate(() => window.loginProbe.pollOptions);
+            expect(pollOptions).toContain("suppressSpinner");
+            expect(pollOptions).not.toContain("isCurrentPoll");
 
-            await page.evaluate(() => {
-                window.location.hash = "loggedOut/";
-            });
+            const target = newLogin ? "login/&service=DataStore" : logout ? "logout/" : "loggedOut/";
+            await page.evaluate(hash => {
+                window.location.hash = hash;
+            }, target);
             const link = page.locator("[data-return-to-login-page]");
-            await expect(link).toBeVisible();
+            if (newLogin) {
+                await expectLoginForm(page);
+            } else {
+                await expect(link).toBeVisible();
+            }
 
-            release();
+            release(logout ? {
+                status: 401,
+                json: {
+                    code: 401, reason: "Unauthorized", message: "Poll failed",
+                    detail: { failureUrl: `${new URL(LOGIN).pathname}#login/&locale=expired` }
+                }
+            } : undefined);
             // RESTLoginHelper registered its continuation on this Deferred first.
-            await page.evaluate(() => window.loginProbe.submission.then(() => true));
+            const succeeded = await page.evaluate(() => window.loginProbe.submission.then(() => true, () => false));
+            expect(succeeded).toBe(!logout);
             await page.clock.fastForward(10001);
 
-            await expect(page).toHaveURL(/#loggedOut\/$/);
-            await expect(link).toBeVisible();
-            await expect(page.locator("form.login")).toHaveCount(0);
             expect(await page.evaluate(() => window.loginProbe.polls)).toBe(1);
+            if (newLogin) {
+                await expectLoginForm(page);
+                expect(await page.evaluate(async () => {
+                    const service = window.require("org/forgerock/openam/ui/user/services/AuthNService");
+                    return (await service.getRequirements()).stage;
+                })).toBe("DataStore1");
+                await page.locator(XUI_LOGIN.usernameInput).fill("example");
+                await page.locator(XUI_LOGIN.passwordInput).fill("example");
+                const next = page.waitForRequest(request =>
+                    request.method() === "POST" && new URL(request.url()).pathname.endsWith("/authenticate")
+                );
+                await page.locator("form.login [type=submit]").first().click();
+                expect((await next).postDataJSON().stage).toBe("DataStore1");
+            } else {
+                await expect(page).toHaveURL(/#loggedOut\/$/);
+                await expect(link).toBeVisible();
+                await expect(page.locator("form.login")).toHaveCount(0);
+            }
         } finally {
             release();
         }
     });
+}
 
 for (const phase of ["session lookup", "goto validation"]) {
     for (const outcome of ["success", "failure"]) {
@@ -812,6 +959,41 @@ test("opens a fresh background dialog for the same polling stage", async ({ page
     await expect(form).toBeVisible();
     await expect(link).toBeVisible();
     await expect(page).toHaveURL(/#loggedOut\/$/);
+});
+
+test("retries a failed background partial inside the login dialog", async ({ page }) => {
+    const held = await holdResource(page, `${PARTIALS}_RememberLogin.html`);
+    await installLoginProbe(page);
+
+    try {
+        await page.goto(`${OPENAM_BASE}/XUI/#loggedOut/`, { waitUntil: "domcontentloaded" });
+        const link = page.locator("[data-return-to-login-page]");
+        await expect(link).toBeVisible();
+        await held.started;
+        await page.evaluate(() => {
+            const common = name => window.require("org/forgerock/commons/ui/common/" + name);
+            window.underlyingLink = document.querySelector("[data-return-to-login-page]");
+            common("main/EventManager").sendEvent(common("util/Constants").EVENT_SHOW_LOGIN_DIALOG, {});
+        });
+        await waitForDependency(page, "RememberLogin");
+        held.release(503);
+
+        const dialog = page.locator(".login-dialog");
+        const panel = dialog.locator("[data-login-render-error]");
+        await expect(panel).toBeVisible();
+        await expect(panel).not.toContainText("timed out");
+        await expect(page).toHaveURL(/#loggedOut\/$/);
+        await panel.getByRole("button", { name: "Try again" }).click();
+
+        await expect(dialog.locator("form.login")).toBeVisible();
+        await expect(dialog).toHaveCount(1);
+        await expect(link).toBeVisible();
+        await expect(page).toHaveURL(/#loggedOut\/$/);
+        expect(await page.evaluate(() => window.underlyingLink.isConnected)).toBe(true);
+        expect(held.requests).toBe(2);
+    } finally {
+        held.release();
+    }
 });
 
 test("renders background login without replacing the underlying view",
@@ -1048,10 +1230,10 @@ test("prevents a late final template from overwriting the timeout UI",
                         return result;
                     };
 
-                    ui.compileTemplate = function (url) {
+                    ui.compileTemplate = function (url, data) {
                         const result = original.apply(this, arguments);
 
-                        if (url === template && ++count === 2) {
+                        if (data !== null && url === template && ++count === 2) {
                             window.finalTemplateHeld = true;
 
                             return result.then(html =>

@@ -18,6 +18,7 @@
 define([
     "jquery",
     "lodash",
+    "ThemeManager",
     "org/forgerock/commons/ui/common/main/AbstractView",
     "org/forgerock/openam/ui/user/services/AuthNService",
     "org/forgerock/commons/ui/common/components/BootstrapDialog",
@@ -42,9 +43,9 @@ define([
     "org/forgerock/openam/ui/user/login/gotoUrl",
     "org/forgerock/openam/ui/user/login/tokens/SessionToken",
     "store/index"
-], ($, _, AbstractView, AuthNService, BootstrapDialog, Configuration, Constants, CookieHelper, EventManager, Form2js,
-    Handlebars, i18nManager, Messages, LoginFailureView, RESTLoginHelper, isRealmChanged, Router, SessionManager,
-    UIUtils, URIUtils, loginRendering, logout, query, gotoUrl, SessionToken, store) => {
+], ($, _, ThemeManager, AbstractView, AuthNService, BootstrapDialog, Configuration, Constants, CookieHelper,
+    EventManager, Form2js, Handlebars, i18nManager, Messages, LoginFailureView, RESTLoginHelper, isRealmChanged,
+    Router, SessionManager, UIUtils, URIUtils, loginRendering, logout, query, gotoUrl, SessionToken, store) => {
     const LOGIN_RENDER_TIMEOUT_MS = 15000;
 
     isRealmChanged = isRealmChanged.default;
@@ -88,14 +89,14 @@ define([
         return dialog;
     }
 
-    function showLocalError (attempt) {
-        const panel = loginRendering.error(() => window.location.reload(), true);
+    function showLocalError (attempt, timedOut, retry) {
+        const panel = loginRendering.error(retry, timedOut);
 
         if (attempt.background) {
             if (attempt.dialogTarget) {
                 attempt.dialogTarget.empty().append(panel);
             } else {
-                showLoginDialog(panel);
+                attempt.dialog = showLoginDialog(panel);
             }
         } else {
             const content = $("#content");
@@ -178,6 +179,9 @@ define([
         }
 
         if (view._loginAttempt === attempt) {
+            if (attempt.request && !isCurrentContext(attempt)) {
+                attempt.request.interrupted = true;
+            }
             delete view._loginAttempt;
         }
 
@@ -198,7 +202,7 @@ define([
 
         view._evictLoginPartials();
         invalidateAttempt(view, attempt, new Error("Login form rendering timed out"));
-        showLocalError(attempt);
+        showLocalError(attempt, true, () => window.location.reload());
     }
 
     function renderingAllowed (view, attempt) {
@@ -249,10 +253,13 @@ define([
         }
 
         if (attempt.background) {
-            delete Configuration.backgroundLogin;
-            if (attempt.dialog) {
+            showLocalError(attempt, false, () => {
                 attempt.dialog.close();
-            }
+                if (isCurrentContext(attempt)) {
+                    view.render();
+                }
+            });
+            return;
         }
 
         const params = RESTLoginHelper.filterUrlParams(
@@ -307,80 +314,86 @@ define([
         }
     }
 
-    function requiredPartials (view, generic) {
-        const requirements = view.data.reqs;
-        const callbacks = requirements.callbacks;
-        const stage = requirements.stage;
+    function requiredPartials (source, data) {
+        const urls = [];
+        const partials = {};
 
-        let names = _.compact(_.map(callbacks, callbackPartialName));
-        let includeShared = true;
-
-        if (!generic) {
-            switch (stage) {
-                case "AuthenticatorPush3":
-                case "QRnull":
-                    names = _.filter(names, (name) => name === "PollingWait");
-                    includeShared = false;
-                    break;
-                case "AuthenticatorPushRegistration3":
-                    names = _.filter(names, (name) => name === "Confirmation");
-                    includeShared = false;
-                    break;
-                case "AuthenticatorPushRegistration4":
-                case "DeviceIdMatch2":
-                case "ReCaptcha1":
-                    includeShared = false;
-                    break;
+        // Run the selected template's branches with local placeholders so that dependency
+        // discovery never invokes a missing login partial or changes global registrations.
+        _.each(UIUtils.configuration.partialUrls, (url) => {
+            if (_.startsWith(url, "partials/login/")) {
+                const name = url.slice("partials/".length, -".html".length);
+                partials[name] = () => {
+                    urls.push(url);
+                    return "";
+                };
             }
-        }
+        });
 
-        if (includeShared) {
-            names.push("SelfService");
-
-            if (view.data.showRememberLogin && hasConfirmationCallback(requirements)) {
-                names.push("RememberLogin");
+        const helpers = {
+            callbackRender () {
+                const name = callbackPartialName(this);
+                if (name) {
+                    urls.push(`partials/login/_${name}.html`);
+                }
+                return "";
             }
+        };
 
-            if (view.data.firstUserNamePassStage && view.data.showSocialLogin) {
-                names.push("SocialAuthn");
-            }
-        }
-
-        return _.map(_.uniq(names), (name) => `partials/login/_${name}.html`);
-    }
-
-    function waitForPartials (view, generic) {
-        return $.when(..._.map(requiredPartials(view, generic), (url) => UIUtils.preloadPartial(url)));
+        Handlebars.compile(source)(data, { helpers, partials });
+        return _.uniq(urls);
     }
 
     function selectLoginTemplate (view, template, current) {
-        const data = () => _.extend({}, Configuration.globalData, view.data);
-        const stale = () => $.Deferred().reject().promise();
+        const rejected = (error) => $.Deferred().reject(error).promise();
 
-        function genericTemplate () {
-            if (!current()) {
-                return stale();
-            }
-
-            return waitForPartials(view, true).then(() => {
+        function dependenciesFor (url) {
+            return ThemeManager.getTheme().then((theme) => {
                 if (!current()) {
-                    return stale();
+                    return rejected();
                 }
 
-                return UIUtils.compileTemplate(view.genericTemplate, data())
-                    .then(() => view.genericTemplate);
+                const key = (theme.path || "") + url;
+                // With null data UIUtils fetches the raw source, including the theme's default-path
+                // fallback. A cache hit always compiles, so read the cached source directly.
+                const source = UIUtils.templates[key] || UIUtils.compileTemplate(url, null);
+                return $.when(source).then((html) => {
+                    if (!current()) {
+                        return rejected();
+                    }
+
+                    UIUtils.templates[key] = html;
+                    const data = _.extend({}, Configuration.globalData, view.data, { theme });
+                    return { data, urls: requiredPartials(html, data) };
+                });
             });
         }
 
-        return waitForPartials(view, false).then(() => {
+        function prepare (url, fallback) {
             if (!current()) {
-                return stale();
+                return rejected();
             }
 
-            return UIUtils.compileTemplate(template, data()).then((compiled) => {
-                return typeof compiled === "string" ? template : genericTemplate();
-            }, genericTemplate);
-        });
+            return dependenciesFor(url).then(({ data, urls }) => {
+                if (!current()) {
+                    return rejected();
+                }
+
+                // Only a missing or invalid template selects the fallback. A required partial
+                // that failed to load must reach the render error handler.
+                return $.when(..._.map(urls, (path) => UIUtils.preloadPartial(path))).then(() => {
+                    if (!current()) {
+                        return rejected();
+                    }
+
+                    return UIUtils.compileTemplate(url, data).then((compiled) => {
+                        return typeof compiled === "string" ? url : fallback();
+                    }, fallback);
+                });
+            }, fallback);
+        }
+
+        return prepare(template, () => prepare(view.genericTemplate, rejected));
     }
 
     function getFragmentParamString () {
@@ -515,8 +528,19 @@ define([
             });
         },
 
+        rebind () {
+            // A protected route can redirect to the same login view without mounting a new view.
+            const request = this._loginRequest;
+            if (request && request.interrupted && isCurrentContext(request)) {
+                this.render(request.args);
+            } else {
+                AbstractView.prototype.rebind.call(this);
+            }
+        },
+
         render (args) {
             const request = loginContext();
+            request.args = args;
             this._loginRequest = request;
 
             const previous = this._loginAttempt;
@@ -547,6 +571,7 @@ define([
 
             AuthNService.getRequirements().then(_.bind(function (reqs) {
                 if (this._loginRequest !== request || !isCurrentContext(request)) {
+                    request.interrupted = true;
                     return;
                 }
 
@@ -569,6 +594,7 @@ define([
                 }
             }, this), _.bind(function (error) {
                 if (this._loginRequest !== request || !isCurrentContext(request)) {
+                    request.interrupted = true;
                     return;
                 }
 
@@ -674,6 +700,7 @@ define([
             }
 
             if (repeatPoll) {
+                previous.request = request;
                 schedulePoll(this, previous, pollDeadline);
                 return promise.resolve();
             }
@@ -681,6 +708,7 @@ define([
             invalidateAttempt(this, previous);
 
             const attempt = _.extend({}, context, {
+                request,
                 stage: reqs.stage,
                 deferred: promise,
                 deadline: startedAt + LOGIN_RENDER_TIMEOUT_MS
