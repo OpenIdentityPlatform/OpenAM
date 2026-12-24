@@ -32,10 +32,16 @@ define([
     "org/forgerock/openam/ui/user/login/logout",
     "org/forgerock/openam/ui/common/util/uri/query",
     "org/forgerock/openam/ui/user/login/gotoUrl",
-    "org/forgerock/openam/ui/common/util/uri/redirectUrl"
+    "org/forgerock/openam/ui/common/util/uri/redirectUrl",
+    "store/index"
 ], ($, _, AbstractConfigurationAware, Configuration, ServiceInvoker, ViewManager, Constants, URIUtils,
-    fetchUrl, SessionToken, AuthNService, SessionService, UserModel, logout, query, gotoUrl, redirectUrl) => {
+    fetchUrl, SessionToken, AuthNService, SessionService, UserModel, logout, query, gotoUrl, redirectUrl, store) => {
     var obj = new AbstractConfigurationAware();
+
+    function currentSession () {
+        const session = store.default.getState().session;
+        return session.sessionHandle || session;
+    }
 
     // RESTLoginView#handleParams has stored the gotoOnFail of the address bar as it stands, and CommonConfig
     // (EVENT_LOGIN_REQUEST, in commons-ui) sends a failed login to it unless it is replaced here, so only the
@@ -55,11 +61,29 @@ define([
 
     obj.login = function (params, successCallback, errorCallback) {
         var self = this;
-        const loginFailed = (reason, failureUrl) => {
+        // Polls can outlive the form that submitted them. Keep the view predicate out of AJAX options.
+        const isCurrentPoll = params && _.isFunction(params.isCurrentPoll) ? params.isCurrentPoll : null;
+        const options = isCurrentPoll ? _.omit(params, "isCurrentPoll") : params;
+        const isStalePoll = () => isCurrentPoll && !isCurrentPoll();
+        const loginFailed = (reason, failureUrl, failedStage) => {
+            if (isStalePoll()) {
+                return;
+            }
+            if (failedStage > 1) {
+                // re-render login form, sending back to the start of the process.
+                ViewManager.refresh();
+            }
             keepOnlyTheFailureUrlTheServerAnswered(failureUrl);
             errorCallback(reason);
         };
-        AuthNService.getRequirements(params).then(function (requirements) {
+
+        if (isStalePoll()) {
+            return;
+        }
+        AuthNService.getRequirements(options, isCurrentPoll).then((requirements) => {
+            if (isStalePoll()) {
+                return;
+            }
             // populate the current set of requirements with the values we have from params
             var populatedRequirements = _.clone(requirements);
             _.each(requirements.callbacks, function (obj, i) {
@@ -68,15 +92,37 @@ define([
                 }
             });
 
-            AuthNService.submitRequirements(populatedRequirements, params).then(function (result) {
+            AuthNService.submitRequirements(populatedRequirements, options, isCurrentPoll).then((result) => {
+                if (isStalePoll()) {
+                    return;
+                }
                 if (SessionToken.isAuthenticated(result)) {
+                    // idFromSession runs independently and may finish after success closes the login view.
+                    // UserModel is a singleton, so the accepted session must still match too.
+                    let accepted;
+                    const ownsLookup = () => {
+                        if (!accepted) {
+                            return isCurrentPoll();
+                        }
+                        return Configuration.loggedUser === accepted.user && currentSession() === accepted.session;
+                    };
                     obj.getLoggedUser(function (user) {
+                        if (isStalePoll()) {
+                            return;
+                        }
+                        const session = isCurrentPoll && currentSession();
                         Configuration.setProperty("loggedUser", user);
-                        self.setSuccessURL(result.tokenId, result.successUrl).then(function () {
+                        self.setSuccessURL(result.tokenId, result.successUrl, isCurrentPoll).then(() => {
+                            if (isStalePoll()) {
+                                return;
+                            }
+                            if (isCurrentPoll) {
+                                accepted = { user, session };
+                            }
                             successCallback(user);
                             AuthNService.resetProcess();
                         });
-                    }, loginFailed);
+                    }, loginFailed, isCurrentPoll && ownsLookup);
                 } else if (result.hasOwnProperty("authId")) {
                     // re-render login form for next set of required inputs
                     if (ViewManager.currentView === "LoginView") {
@@ -92,19 +138,16 @@ define([
                         location.href = href;
                     }
                 }
-            }, function (failedStage, errorMsg, failureUrl) {
-                if (failedStage > 1) {
-                    // re-render login form, sending back to the start of the process.
-                    ViewManager.refresh();
-                }
-                loginFailed(errorMsg, failureUrl);
-            });
+            }, (failedStage, errorMsg, failureUrl) => loginFailed(errorMsg, failureUrl, failedStage));
         });
     };
 
-    obj.getLoggedUser = function (successCallback, errorCallback) {
+    obj.getLoggedUser = function (successCallback, errorCallback, isCurrentPoll) {
         const sessionToken = SessionToken.get();
         const noSessionHandler = (xhr) => {
+            if (isCurrentPoll && !isCurrentPoll()) {
+                return;
+            }
             // Try to remove any cookie that is lingering, as it is apparently no longer valid
             SessionToken.remove();
 
@@ -124,7 +167,9 @@ define([
             type: "POST",
             errorsHandlers: { "serverError": { status: "503" }, "unauthorized": { status: "401" } }
         }).then((data) => {
-            Configuration.globalData.auth.fullLoginURL = data.fullLoginURL;
+            if (!isCurrentPoll || isCurrentPoll()) {
+                Configuration.globalData.auth.fullLoginURL = data.fullLoginURL;
+            }
         });
 
         // We do not want to trigger an unauthorized error when we are getting the logged user.
@@ -132,6 +177,9 @@ define([
 
         if (sessionToken) {
             return SessionService.updateSessionInfo(sessionToken, suppressError).then((data) => {
+                if (isCurrentPoll && !isCurrentPoll()) {
+                    return;
+                }
                 return UserModel.fetchById(data.username).then(successCallback);
             }, noSessionHandler);
         } else {
@@ -148,7 +196,7 @@ define([
     };
 
 
-    obj.setSuccessURL = function (tokenId, successUrl) {
+    obj.setSuccessURL = function (tokenId, successUrl, isCurrentPoll) {
         const promise = $.Deferred();
         let context = "";
 
@@ -169,15 +217,16 @@ define([
             }
             promise.resolve();
         };
-        const dropGoto = () => {
-            gotoUrl.remove();
-            useSuccessUrl();
-        };
 
         if (goto) {
-            AuthNService.validateGotoUrl(goto).then((data) => {
+            const applyValidation = (data) => {
+                if (isCurrentPoll && !isCurrentPoll()) {
+                    promise.resolve();
+                    return;
+                }
                 if (!data || !redirectUrl.isHttpUrl(data.successURL)) {
-                    dropGoto();
+                    gotoUrl.remove();
+                    useSuccessUrl();
                     return;
                 }
                 if (data.successURL.indexOf("/") === 0 &&
@@ -186,7 +235,8 @@ define([
                 }
                 gotoUrl.set(encodeURIComponent(context + data.successURL));
                 promise.resolve();
-            }, dropGoto);
+            };
+            AuthNService.validateGotoUrl(goto).then(applyValidation, () => applyValidation());
         } else {
             useSuccessUrl();
         }
