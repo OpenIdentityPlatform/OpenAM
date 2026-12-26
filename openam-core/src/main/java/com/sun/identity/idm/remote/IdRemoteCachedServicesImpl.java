@@ -25,7 +25,7 @@
  * $Id: IdRemoteCachedServicesImpl.java,v 1.20 2010/01/28 00:45:25 bigfatrat Exp $
  *
  * Portions Copyrighted 2011-2016 ForgeRock AS.
- * Portions Copyrighted 2023 3A Systems LLC
+ * Portions Copyright 2023-2026 3A Systems, LLC.
  */
 package com.sun.identity.idm.remote;
 
@@ -77,7 +77,11 @@ public class IdRemoteCachedServicesImpl extends IdRemoteServicesImpl implements
     private static IdServices instance;
 
     // Class Private
-    private Cache idRepoCache;
+    private volatile Cache idRepoCache;
+
+    // Snapshot before lookup. Invalidation and publication share this monitor, never held during SOAP.
+    // A named event leaves unrelated entries intact but may prevent caching a concurrent load for another DN.
+    private volatile long cacheGeneration;
 
     private IdCacheStats cacheStats;
 
@@ -209,9 +213,11 @@ public class IdRemoteCachedServicesImpl extends IdRemoteServicesImpl implements
      * marked dirty).
      *
      */
+    @Override
     public synchronized void clearCache() {
         idRepoCache.clear();
         initializeCache();
+        cacheGeneration++;
     }
 
     /**
@@ -236,7 +242,8 @@ public class IdRemoteCachedServicesImpl extends IdRemoteServicesImpl implements
      *            Set of attribute Names which should be removed from the
      *            CacheEntry in the case of COS change
      */
-    public void dirtyCache(String dn, int eventType, boolean cosType,
+    @Override
+    public synchronized void dirtyCache(String dn, int eventType, boolean cosType,
         boolean aciChange, Set attrNames) {
         IdCacheBlock cb;
         String originalDN = dn;
@@ -284,6 +291,8 @@ public class IdRemoteCachedServicesImpl extends IdRemoteServicesImpl implements
             }
             break;
         }
+        // Even an uncached identity may have a request in flight.
+        cacheGeneration++;
         if (DEBUG.messageEnabled()) {
             DEBUG.message("IdRemoteCachedServicesImpl.dirtyCache(): Cache "
                     + "dirtied because of Event Notification. Parameters - "
@@ -291,6 +300,18 @@ public class IdRemoteCachedServicesImpl extends IdRemoteServicesImpl implements
                     + cosType + ", aciChange: " + aciChange
                     + ", fullDN: " + originalDN + "; rfcDN =" + dn
                     + "; cachedID=" + cachedID);
+        }
+    }
+
+    private synchronized void cacheAttributes(long generation, String dn, IdCacheBlock existing,
+            Map attributes, Set missing, boolean complete, boolean binary) {
+        if (generation != cacheGeneration) {
+            return;
+        }
+        IdCacheBlock block = existing != null ? existing : new IdCacheBlock(dn, true);
+        block.putAttributes(attributes, missing, complete, binary);
+        if (existing == null) {
+            idRepoCache.put(dn, block);
         }
     }
 
@@ -380,6 +401,7 @@ public class IdRemoteCachedServicesImpl extends IdRemoteServicesImpl implements
         // Attributes to be returned
         AMHashMap attributes;
 
+        long generation = cacheGeneration;
         IdCacheBlock cb = (IdCacheBlock) idRepoCache.get(dn);
         if (cb == null) { // Entry not present in cache
             if (DEBUG.messageEnabled()) {
@@ -399,10 +421,7 @@ public class IdRemoteCachedServicesImpl extends IdRemoteServicesImpl implements
             // Try to check if they need to be fetched by external
             // plugins
             Set missAttrNames = attributes.getMissingAndEmptyKeys(attrNames);
-            cb = new IdCacheBlock(dn, true);
-            cb.putAttributes(attributes, missAttrNames, false,
-                    !isStringValues);
-            idRepoCache.put(dn, cb);
+            cacheAttributes(generation, dn, null, attributes, missAttrNames, false, !isStringValues);
         } else { // Entry present in cache
             attributes = (AMHashMap) cb.getAttributes(attrNames,
                     !isStringValues);
@@ -427,8 +446,7 @@ public class IdRemoteCachedServicesImpl extends IdRemoteServicesImpl implements
                 // invalid (Attribute level Negative caching)
                 Set newMissAttrNames = dsAttributes
                         .getMissingAndEmptyKeys(missAttrNames);
-                cb.putAttributes(dsAttributes, newMissAttrNames,
-                        false, !isStringValues);
+                cacheAttributes(generation, dn, cb, dsAttributes, newMissAttrNames, false, !isStringValues);
             } else { // All attributes found in cache
                 cacheStats.updateGetHitCount(getSize());
                 if (SystemProperties.isServerMode() &&
@@ -469,6 +487,7 @@ public class IdRemoteCachedServicesImpl extends IdRemoteServicesImpl implements
         AMIdentity tokenId = IdUtils.getIdentity(token);
         String principalDN = tokenId.getUniversalId();
 
+        long generation = cacheGeneration;
         IdCacheBlock cb = (IdCacheBlock) idRepoCache.get(dn);
         AMHashMap attributes;
         if ((cb != null) && cb.hasCompleteSet()) {
@@ -495,11 +514,7 @@ public class IdRemoteCachedServicesImpl extends IdRemoteServicesImpl implements
             }
             attributes = (AMHashMap) super.getAttributes(token, type, name,
                 amOrgName, amsdkDN);
-            if (cb == null) {
-                cb = new IdCacheBlock(dn, true);
-                idRepoCache.put(dn, cb);
-            }
-            cb.putAttributes(attributes, null, true, false);
+            cacheAttributes(generation, dn, cb, attributes, null, true, false);
             if (DEBUG.messageEnabled()) {
                 DEBUG.message("IdRemoteCachedServicesImpl."
                     + "getAttributes(): attributes NOT found in cache. "
