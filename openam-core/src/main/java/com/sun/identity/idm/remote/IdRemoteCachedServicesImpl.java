@@ -213,6 +213,7 @@ public class IdRemoteCachedServicesImpl extends IdRemoteServicesImpl implements
      * marked dirty).
      *
      */
+    @Override
     public synchronized void clearCache() {
         idRepoCache.clear();
         initializeCache();
@@ -241,6 +242,7 @@ public class IdRemoteCachedServicesImpl extends IdRemoteServicesImpl implements
      *            Set of attribute Names which should be removed from the
      *            CacheEntry in the case of COS change
      */
+    @Override
     public synchronized void dirtyCache(String dn, int eventType, boolean cosType,
         boolean aciChange, Set attrNames) {
         IdCacheBlock cb;
