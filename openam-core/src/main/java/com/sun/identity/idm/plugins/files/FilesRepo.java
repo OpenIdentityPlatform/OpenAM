@@ -1368,7 +1368,7 @@ public class FilesRepo extends IdRepo {
         RepoSearchResults results = search(token, type, name, null, true, 0, 0,
                 null);
         Set dns = results.getSearchResults();
-        if (dns != null || dns.size() != 1) {
+        if (dns == null || dns.size() != 1) {
             String[] args = { NAME, name };
             throw (new IdRepoException(IdRepoBundle.BUNDLE_NAME, IdRepoErrorCode.UNABLE_FIND_ENTRY, args));
         }

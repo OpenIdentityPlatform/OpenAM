@@ -19,7 +19,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.stream.Stream;
 
+import com.sun.identity.idm.IdRepoErrorCode;
 import com.sun.identity.idm.IdRepoException;
 import com.sun.identity.idm.IdType;
 import org.testng.annotations.DataProvider;
@@ -94,5 +100,30 @@ public class FilesRepoTest {
 
         assertThat(filter.accept(null, "a(b")).isTrue();
         assertThat(filter.accept(null, "ab")).isFalse();
+    }
+
+    @Test
+    public void fullyQualifiedNameNeedsExactlyOneMatch() throws Exception {
+        Path directory = Files.createTempDirectory("filesRepo");
+        try {
+            FilesRepo filesRepo = new FilesRepo();
+            filesRepo.initialize(Collections.singletonMap(FilesRepo.DIRECTORY,
+                    Collections.singleton(directory.toString())));
+            for (String name : new String[] {"review-user", "other-user"}) {
+                Files.createFile(directory.resolve("user").resolve(name));
+            }
+
+            assertThat(filesRepo.getFullyQualifiedName(null, IdType.USER, "review-user"))
+                    .isEqualTo("files://FilesRepo/user/review-user");
+            for (String name : new String[] {"missing-user", "*-user"}) {
+                assertThatThrownBy(() -> filesRepo.getFullyQualifiedName(null, IdType.USER, name))
+                        .isInstanceOfSatisfying(IdRepoException.class, e ->
+                                assertThat(e.getErrorCode()).isEqualTo(IdRepoErrorCode.UNABLE_FIND_ENTRY));
+            }
+        } finally {
+            try (Stream<Path> paths = Files.walk(directory)) {
+                paths.sorted(Comparator.reverseOrder()).map(Path::toFile).forEach(File::delete);
+            }
+        }
     }
 }
