@@ -54,6 +54,7 @@ import com.iplanet.sso.SSOException;
 import com.iplanet.sso.SSOToken;
 import com.sun.identity.common.CaseInsensitiveHashMap;
 import com.sun.identity.common.CaseInsensitiveHashSet;
+import com.sun.identity.common.DNUtils;
 import com.sun.identity.idm.common.IdRepoUtils;
 import com.sun.identity.security.AdminTokenAction;
 import com.sun.identity.setup.AMSetupServlet;
@@ -117,6 +118,8 @@ public class AMIdentity {
     private final IdType type;
 
     private final String orgName;
+
+    private final String realmKey;
 
     private final int identityHash;
 
@@ -192,8 +195,10 @@ public class AMIdentity {
         String idValue = LDAPUtils.rdnValue(universalId.rdn());
         name = LDAPUtils.unescapeValue(idValue);
         type = new IdType(LDAPUtils.rdnValue(universalId.parent().rdn()));
-        orgName = universalId.parent().parent().toString();
-        identityHash = computeIdentityHash(idValue, type, orgName);
+        DN realm = universalId.parent().parent();
+        orgName = realm.toString();
+        realmKey = normalizeRealm(realm);
+        identityHash = computeIdentityHash(idValue, type, realmKey);
         
     	try {
     		auditorFactory = InjectorHolder.getInstance(RepoAuditorFactory.class);
@@ -244,7 +249,8 @@ public class AMIdentity {
                     .child(new RDN("ou", type.getName()))
                     .child(new RDN("id", idValue))
                     .toString();
-            identityHash = computeIdentityHash(idValue, type, realm.toString());
+            realmKey = normalizeRealm(realm);
+            identityHash = computeIdentityHash(idValue, type, realmKey);
         } catch (LocalizedIllegalArgumentException e) {
             throw new IllegalArgumentException("Cannot parse orgName: " + orgName, e);
         }
@@ -1286,10 +1292,11 @@ public class AMIdentity {
         boolean isEqual = false;
         if (o instanceof AMIdentity) {
             AMIdentity compareTo = (AMIdentity) o;
-            if (univIdWithoutDN.equalsIgnoreCase(
-                compareTo.univIdWithoutDN)) {
-                isEqual = true;
-            } else if (univDN != null) {
+            if (univIdWithoutDN.equalsIgnoreCase(compareTo.univIdWithoutDN)) {
+                // A simple case comparison can equate realms that normalize to different DNs.
+                return realmKey.equalsIgnoreCase(compareTo.realmKey);
+            }
+            if (univDN != null) {
                 // check if the amsdkdn match
                 String dn = compareTo.getDN();
                 if (dn != null && dn.equalsIgnoreCase(univDN)) {
@@ -1323,13 +1330,19 @@ public class AMIdentity {
         return identityHash;
     }
 
-    private static int computeIdentityHash(String idValue, IdType type, String realm) {
+    private static String normalizeRealm(DN realm) {
+        // The plugin cache supplies the normalized DN to event listeners. Lowercasing
+        // a whole DN can expand a character (e.g. U+0130 to i + U+0307) before case folding.
+        return realm.size() == 0 ? "" : DNUtils.normalizeDN(realm);
+    }
+
+    private static int computeIdentityHash(String idValue, IdType type, String realmKey) {
         // Search puts an already escaped value in the RDN. A parsed ID can have
         // just the RDN's own escaping. Ignore backslashes only in the hash so
         // both forms find the same entry without changing the ID or lookup name.
         int hash = caseInsensitiveHash(idValue.replace("\\", ""));
         hash = 31 * hash + caseInsensitiveHash(type.getName());
-        return 31 * hash + caseInsensitiveHash(realm);
+        return 31 * hash + caseInsensitiveHash(realmKey);
     }
 
     private static int caseInsensitiveHash(String value) {
