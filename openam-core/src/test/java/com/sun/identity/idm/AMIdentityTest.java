@@ -12,6 +12,7 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  * Copyright 2014-2015 ForgeRock AS.
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 package com.sun.identity.idm;
 
@@ -58,6 +59,15 @@ public class AMIdentityTest {
         assertThat(identity.getUniversalId()).isEqualTo(uuid);
         assertThat(identity.getRealm()).isEqualTo("dc=config");
         assertThat(identity.getDN()).isNull();
+    }
+
+    @Test
+    public void caseInsensitiveIdsHaveEqualHashesForBothFormsOfGreekSigma() throws Exception {
+        AMIdentity first = new AMIdentity(null, "id=οσ,ou=user,dc=config");
+        AMIdentity second = new AMIdentity(null, "id=ος,ou=USER,dc=CONFIG");
+
+        assertThat(first).isEqualTo(second);
+        assertThat(first.hashCode()).isEqualTo(second.hashCode());
     }
 
     @Test

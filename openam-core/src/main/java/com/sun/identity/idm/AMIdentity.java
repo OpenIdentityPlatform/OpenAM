@@ -25,7 +25,7 @@
  * $Id: AMIdentity.java,v 1.37 2009/11/20 23:52:54 ww203982 Exp $
  *
  * Portions Copyrighted 2011-2016 ForgeRock AS.
- * Portions Copyrighted 2019-2026 3A Systems LLC.
+ * Portions Copyright 2019-2026 3A Systems, LLC.
  */
 package com.sun.identity.idm;
 
@@ -118,6 +118,8 @@ public class AMIdentity {
 
     private final String orgName;
 
+    private final int identityHash;
+
     private Set fullyQualifiedNames;
 
     private final AMHashMap modMap = new AMHashMap(false);
@@ -187,9 +189,11 @@ public class AMIdentity {
             univIdWithoutDN = univIdWithoutDN.substring(0, index);
             universalId = DN.valueOf(univIdWithoutDN);
         }
-        name = LDAPUtils.unescapeValue(LDAPUtils.rdnValue(universalId.rdn()));
+        String idValue = LDAPUtils.rdnValue(universalId.rdn());
+        name = LDAPUtils.unescapeValue(idValue);
         type = new IdType(LDAPUtils.rdnValue(universalId.parent().rdn()));
         orgName = universalId.parent().parent().toString();
+        identityHash = computeIdentityHash(idValue, type, orgName);
         
     	try {
     		auditorFactory = InjectorHolder.getInstance(RepoAuditorFactory.class);
@@ -234,10 +238,13 @@ public class AMIdentity {
         }
 
         try {
-            univIdWithoutDN = LDAPUtils.newDN(this.orgName)
+            DN realm = LDAPUtils.newDN(this.orgName);
+            String idValue = LDAPUtils.escapeValue(name);
+            univIdWithoutDN = realm
                     .child(new RDN("ou", type.getName()))
-                    .child(new RDN("id", LDAPUtils.escapeValue(name)))
+                    .child(new RDN("id", idValue))
                     .toString();
+            identityHash = computeIdentityHash(idValue, type, realm.toString());
         } catch (LocalizedIllegalArgumentException e) {
             throw new IllegalArgumentException("Cannot parse orgName: " + orgName, e);
         }
@@ -1311,12 +1318,29 @@ public class AMIdentity {
         return (isEqual);
     }
 
-    /**
-     * Non-javadoc, non-public methods
-     */
     @Override
     public int hashCode() {
-        return (univIdWithoutDN.toLowerCase().hashCode());
+        return identityHash;
+    }
+
+    private static int computeIdentityHash(String idValue, IdType type, String realm) {
+        // Search puts an already escaped value in the RDN. A parsed ID can have
+        // just the RDN's own escaping. Ignore backslashes only in the hash so
+        // both forms find the same entry without changing the ID or lookup name.
+        int hash = caseInsensitiveHash(idValue.replace("\\", ""));
+        hash = 31 * hash + caseInsensitiveHash(type.getName());
+        return 31 * hash + caseInsensitiveHash(realm);
+    }
+
+    private static int caseInsensitiveHash(String value) {
+        // Match String.equalsIgnoreCase even when lowercasing alone would differ.
+        int hash = 0;
+        for (int offset = 0; offset < value.length(); ) {
+            int codePoint = value.codePointAt(offset);
+            hash = 31 * hash + Character.toLowerCase(Character.toUpperCase(codePoint));
+            offset += Character.charCount(codePoint);
+        }
+        return hash;
     }
 
     /**

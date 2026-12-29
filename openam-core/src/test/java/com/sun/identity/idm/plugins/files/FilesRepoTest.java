@@ -275,6 +275,7 @@ public class FilesRepoTest {
             FilesRepo store = registeredStore(directory, realmDN);
             names.add(store.getFullyQualifiedName(null, IdType.USER, "review-user"));
         }
+        assertThat(names).hasSize(directories.length);
         // Supply the file FQNs without starting the server's configuration store.
         return new AMIdentity(null, "id=review-user,ou=user," + realmDN) {
             @Override
