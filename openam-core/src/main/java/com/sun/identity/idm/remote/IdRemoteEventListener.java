@@ -25,7 +25,7 @@
  * $Id: IdRemoteEventListener.java,v 1.7 2009/01/28 05:35:00 ww203982 Exp $
  *
  * Portions Copyrighted 2011-2016 ForgeRock AS.
- * Portions Copyrighted 2026 3A Systems, LLC
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 
 package com.sun.identity.idm.remote;
@@ -48,7 +48,10 @@ import com.iplanet.services.naming.WebtopNaming;
 import com.sun.identity.common.GeneralTaskRunnable;
 import com.sun.identity.common.SystemTimer;
 import com.sun.identity.idm.AMIdentity;
+import com.sun.identity.idm.IdCachedServices;
 import com.sun.identity.idm.IdRepoListener;
+import com.sun.identity.idm.IdServices;
+import com.sun.identity.idm.IdServicesFactory;
 import com.sun.identity.jaxrpc.JAXRPCUtil;
 import com.sun.identity.shared.Constants;
 import com.sun.identity.shared.debug.Debug;
@@ -284,9 +287,17 @@ public class IdRemoteEventListener {
                         + "Decoded Event: " + attrs);
             }
 
-            // Parse to get the entity name and the method
-            String entityName = getAttributeValue(attrs, ENTITY_NAME);
             String method = getAttributeValue(attrs, METHOD);
+            if (ALL_OBJECTS_CHANGED.equalsIgnoreCase(method)) {
+                // The server sends no identity or realm for a global cache invalidation.
+                IdServices services = IdServicesFactory.getDataStoreServices();
+                if (services instanceof IdCachedServices) {
+                    ((IdCachedServices) services).clearCache();
+                }
+                return;
+            }
+
+            String entityName = getAttributeValue(attrs, ENTITY_NAME);
             if (entityName == null || entityName.length() == 0
                     || method == null || method.length() == 0) {
                 if (DEBUG.warningEnabled()) {
@@ -319,8 +330,6 @@ public class IdRemoteEventListener {
             if (method.equalsIgnoreCase(OBJECT_CHANGED)) {
                 int eventType = getEventType((Set) attrs.get(EVENT_TYPE));
                 repoListener.objectChanged(entityName, null, eventType, null);
-            } else if (method.equalsIgnoreCase(ALL_OBJECTS_CHANGED)) {
-                repoListener.allObjectsChanged();
             } else {
                 // Invalid method name
                 handleError("invalid method name: " + method);
