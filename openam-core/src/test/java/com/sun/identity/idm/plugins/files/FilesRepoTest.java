@@ -23,13 +23,19 @@ import java.io.IOException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Stream;
 
+import com.sun.identity.common.CaseInsensitiveHashSet;
+import com.sun.identity.idm.AMIdentity;
 import com.sun.identity.idm.IdRepoErrorCode;
 import com.sun.identity.idm.IdRepoException;
+import com.sun.identity.idm.IdRepoListener;
+import com.sun.identity.idm.IdSearchResults;
 import com.sun.identity.idm.IdType;
 import org.testng.SkipException;
 import org.testng.annotations.DataProvider;
@@ -180,6 +186,102 @@ public class FilesRepoTest {
         } finally {
             deleteTree(root);
         }
+    }
+
+    @Test
+    public void registeredStoreKeepsItsRealmScopeAfterListenerRemoval() throws Exception {
+        Path directory = Files.createTempDirectory("filesRepo");
+        try {
+            createUser(repositoryAt(directory), "review-user");
+            FilesRepo first = registeredStore(directory, "o=East,dc=example");
+            FilesRepo alias = registeredStore(directory.resolve("."), "o=east,dc=example");
+            FilesRepo other = registeredStore(directory, "o=west,dc=example");
+            String fqn = first.getFullyQualifiedName(null, IdType.USER, "review-user");
+
+            assertThat(alias.getFullyQualifiedName(null, IdType.USER, "review-user")).isEqualTo(fqn);
+            assertThat(other.getFullyQualifiedName(null, IdType.USER, "review-user")).isNotEqualToIgnoringCase(fqn);
+            first.removeListener();
+            assertThat(first.getFullyQualifiedName(null, IdType.USER, "review-user")).isEqualTo(fqn);
+        } finally {
+            deleteTree(directory);
+        }
+    }
+
+    @Test
+    public void directoryAliasesShareAnIdentityOnlyWithinOneRealm() throws Exception {
+        Path directory = Files.createTempDirectory("filesRepo");
+        try {
+            createUser(repositoryAt(directory), "review-user");
+            AMIdentity first = fileIdentity("a", directory);
+            AMIdentity alias = fileIdentity("a", directory.resolve("."));
+            AMIdentity other = fileIdentity("b", directory.resolve("."));
+
+            assertThat(first).isEqualTo(alias).isNotEqualTo(other);
+            assertThat(other).isNotEqualTo(first);
+            assertThat(alias.hashCode()).isEqualTo(first.hashCode());
+            IdSearchResults results = new IdSearchResults(IdType.USER, first.getRealm());
+            Map<String, Set<String>> attributes = Map.of("cn", Set.of("review-user"));
+            results.addResult(first, attributes);
+            assertThat(results.getResultAttributes().get(alias)).isEqualTo(attributes);
+            assertThat(results.getResultAttributes().get(other)).isNull();
+            results.addResult(alias, attributes);
+            assertThat(results.getSearchResults()).hasSize(1);
+            assertThat(results.getResultAttributes()).hasSize(1);
+        } finally {
+            deleteTree(directory);
+        }
+    }
+
+    @Test
+    public void overlappingFileStoresKeepDistinctRealmsInEitherOrder() throws Exception {
+        Path root = Files.createTempDirectory("filesRepo");
+        try {
+            Path x = root.resolve("x");
+            Path y = root.resolve("y");
+            createUser(repositoryAt(x), "review-user");
+            createUser(repositoryAt(y), "review-user");
+            AMIdentity a = fileIdentity("a", x);
+            AMIdentity combined = fileIdentity("combined", x, y);
+            AMIdentity c = fileIdentity("c", y);
+
+            // Use list membership to exercise equality independently of hash codes.
+            for (List<AMIdentity> order : List.of(List.of(combined, a, c), List.of(a, combined, c))) {
+                List<AMIdentity> distinct = new ArrayList<>();
+                for (AMIdentity identity : order) {
+                    if (!distinct.contains(identity)) {
+                        distinct.add(identity);
+                    }
+                }
+                assertThat(distinct).hasSize(3);
+            }
+            assertThat(combined).isNotEqualTo(fileIdentity("other", y, x));
+        } finally {
+            deleteTree(root);
+        }
+    }
+
+    private static FilesRepo registeredStore(Path directory, String realmDN) throws Exception {
+        FilesRepo store = repositoryAt(directory);
+        IdRepoListener listener = new IdRepoListener();
+        listener.setConfigMap(Map.of("realm", realmDN, "plugin-name", "files-" + directory.getFileName()));
+        store.addListener(null, listener);
+        return store;
+    }
+
+    private static AMIdentity fileIdentity(String realm, Path... directories) throws Exception {
+        String realmDN = "o=" + realm + ",ou=services,dc=example";
+        Set<String> names = new CaseInsensitiveHashSet<>();
+        for (Path directory : directories) {
+            FilesRepo store = registeredStore(directory, realmDN);
+            names.add(store.getFullyQualifiedName(null, IdType.USER, "review-user"));
+        }
+        // Supply the file FQNs without starting the server's configuration store.
+        return new AMIdentity(null, "id=review-user,ou=user," + realmDN) {
+            @Override
+            protected Set<String> getFullyQualifiedNames() {
+                return names;
+            }
+        };
     }
 
     private static FilesRepo repositoryAt(Path directory) throws IdRepoException {

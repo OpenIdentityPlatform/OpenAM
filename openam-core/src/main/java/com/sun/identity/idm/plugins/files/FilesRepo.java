@@ -47,6 +47,7 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -170,6 +171,9 @@ public class FilesRepo extends IdRepo {
     // IdRepo listner to send notifications
     IdRepoListener repoListener;
 
+    // The plugin cache supplies the realm at registration. Keep it through listener removal.
+    private String realmPrefix = "";
+
     // Initialization exception
     IdRepoException initializationException;
 
@@ -276,6 +280,9 @@ public class FilesRepo extends IdRepo {
         if (debug.messageEnabled()) {
             debug.message("FilesRepo addListener called");
         }
+        Map<?, ?> config = listener == null ? null : listener.getConfigMap();
+        String realm = config == null ? null : (String) config.get("realm");
+        realmPrefix = realm == null ? "" : realm.toLowerCase(Locale.ROOT) + '\0';
         repoListener = listener;
         return 0;
     }
@@ -1378,10 +1385,10 @@ public class FilesRepo extends IdRepo {
                     new String[] { NAME, name });
         }
 
-        // AMIdentity compares FQNs across realms. Scope the name to the backing
-        // directory without exposing its filesystem path in the identifier.
+        // AMIdentity hashes the realm as part of the universal ID. Sharing a directory
+        // across realms must not make two distinct universal IDs equal via a file FQN.
         try {
-            String storeId = DigestUtils.sha256Hex(root.getCanonicalPath());
+            String storeId = DigestUtils.sha256Hex(realmPrefix + root.getCanonicalPath());
             return "files://FilesRepo/" + storeId + "/" + type.getName() + "/" + matches[0];
         } catch (IOException e) {
             IdRepoException failure = new IdRepoException(IdRepoBundle.BUNDLE_NAME,
