@@ -19,15 +19,19 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Collections;
 import java.util.Comparator;
+import java.util.Map;
+import java.util.Set;
 import java.util.stream.Stream;
 
 import com.sun.identity.idm.IdRepoErrorCode;
 import com.sun.identity.idm.IdRepoException;
 import com.sun.identity.idm.IdType;
+import org.testng.SkipException;
 import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
@@ -106,23 +110,98 @@ public class FilesRepoTest {
     public void fullyQualifiedNameNeedsExactlyOneMatch() throws Exception {
         Path directory = Files.createTempDirectory("filesRepo");
         try {
-            FilesRepo filesRepo = new FilesRepo();
-            filesRepo.initialize(Collections.singletonMap(FilesRepo.DIRECTORY,
-                    Collections.singleton(directory.toString())));
-            for (String name : new String[] {"review-user", "other-user"}) {
-                Files.createFile(directory.resolve("user").resolve(name));
-            }
+            FilesRepo filesRepo = repositoryAt(directory);
+            createUser(filesRepo, "review-user");
+            createUser(filesRepo, "other-user");
 
-            assertThat(filesRepo.getFullyQualifiedName(null, IdType.USER, "review-user"))
-                    .isEqualTo("files://FilesRepo/user/review-user");
-            for (String name : new String[] {"missing-user", "*-user"}) {
-                assertThatThrownBy(() -> filesRepo.getFullyQualifiedName(null, IdType.USER, name))
-                        .isInstanceOfSatisfying(IdRepoException.class, e ->
-                                assertThat(e.getErrorCode()).isEqualTo(IdRepoErrorCode.UNABLE_FIND_ENTRY));
-            }
+            String fqn = filesRepo.getFullyQualifiedName(null, IdType.USER, "REVIEW-USER");
+            assertThat(fqn).startsWith("files://FilesRepo/").endsWith("/user/review-user");
+            assertThat(filesRepo.getFullyQualifiedName(null, IdType.USER, "review-user")).isEqualTo(fqn);
+            assertThat(filesRepo.search(null, IdType.USER, "*-user", null, true, 0, 0, null)
+                    .getSearchResults()).containsExactlyInAnyOrder("review-user", "other-user");
+            assertLookupFails(filesRepo, "missing-user");
+            assertLookupFails(filesRepo, "*-user");
         } finally {
-            try (Stream<Path> paths = Files.walk(directory)) {
-                paths.sorted(Comparator.reverseOrder()).map(Path::toFile).forEach(File::delete);
+            deleteTree(directory);
+        }
+    }
+
+    @Test
+    public void ambiguousCaseInsensitiveNameIsRejected() throws Exception {
+        Path directory = Files.createTempDirectory("filesRepo");
+        try {
+            FilesRepo filesRepo = repositoryAt(directory);
+            Path users = directory.resolve("user");
+            Files.createFile(users.resolve("review-user"));
+            try {
+                Files.createFile(users.resolve("REVIEW-USER"));
+            } catch (FileAlreadyExistsException e) {
+                throw new SkipException("The filesystem does not allow names differing only in case");
+            }
+            assertLookupFails(filesRepo, "Review-User");
+        } finally {
+            deleteTree(directory);
+        }
+    }
+
+    @DataProvider
+    public Object[][] nonMatchingNames() {
+        return new Object[][] {{null}, {""}, {"*"}, {"review-*"}};
+    }
+
+    @Test(dataProvider = "nonMatchingNames")
+    public void singleUserDoesNotMatchMissingNamesOrPatterns(String name) throws Exception {
+        Path directory = Files.createTempDirectory("filesRepo");
+        try {
+            FilesRepo filesRepo = repositoryAt(directory);
+            createUser(filesRepo, "review-user");
+            assertLookupFails(filesRepo, name);
+        } finally {
+            deleteTree(directory);
+        }
+    }
+
+    @Test
+    public void fullyQualifiedNameIdentifiesTheUnderlyingDirectory() throws Exception {
+        Path root = Files.createTempDirectory("filesRepo");
+        try {
+            Path firstDirectory = root.resolve("first");
+            FilesRepo first = repositoryAt(firstDirectory);
+            FilesRepo second = repositoryAt(root.resolve("second"));
+            createUser(first, "review-user");
+            createUser(second, "review-user");
+
+            String fqn = first.getFullyQualifiedName(null, IdType.USER, "review-user");
+            assertThat(second.getFullyQualifiedName(null, IdType.USER, "review-user"))
+                    .isNotEqualToIgnoringCase(fqn);
+            FilesRepo alias = repositoryAt(firstDirectory.resolve("."));
+            assertThat(alias.getFullyQualifiedName(null, IdType.USER, "review-user")).isEqualTo(fqn);
+            assertThat(fqn).doesNotContain(firstDirectory.toString());
+        } finally {
+            deleteTree(root);
+        }
+    }
+
+    private static FilesRepo repositoryAt(Path directory) throws IdRepoException {
+        FilesRepo filesRepo = new FilesRepo();
+        filesRepo.initialize(Map.of(FilesRepo.DIRECTORY, Set.of(directory.toString())));
+        return filesRepo;
+    }
+
+    private static void createUser(FilesRepo filesRepo, String name) throws Exception {
+        filesRepo.create(null, IdType.USER, name, Map.of("cn", Set.of(name)));
+    }
+
+    private static void assertLookupFails(FilesRepo filesRepo, String name) {
+        assertThatThrownBy(() -> filesRepo.getFullyQualifiedName(null, IdType.USER, name))
+                .isInstanceOfSatisfying(IdRepoException.class, e ->
+                        assertThat(e.getErrorCode()).isEqualTo(IdRepoErrorCode.UNABLE_FIND_ENTRY));
+    }
+
+    private static void deleteTree(Path directory) throws IOException {
+        try (Stream<Path> paths = Files.walk(directory)) {
+            for (Path path : paths.sorted(Comparator.reverseOrder()).toArray(Path[]::new)) {
+                Files.delete(path);
             }
         }
     }

@@ -25,7 +25,7 @@
  * $Id: FilesRepo.java,v 1.22 2008/07/02 17:21:21 kenwho Exp $
  *
  * Portions Copyrighted 2011-2016 ForgeRock AS.
- * Portions Copyrighted 2026 3A Systems LLC.
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 package com.sun.identity.idm.plugins.files;
 
@@ -79,6 +79,7 @@ import com.sun.identity.shared.debug.Debug;
 import com.sun.identity.shared.encode.Hash;
 import com.sun.identity.shared.jaxrpc.SOAPClient;
 import com.sun.identity.sm.SchemaType;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.forgerock.openam.utils.CrestQuery;
 
 /**
@@ -1359,21 +1360,35 @@ public class FilesRepo extends IdRepo {
         }
     }
 
+    @Override
     public String getFullyQualifiedName(SSOToken token, IdType type,
             String name) throws IdRepoException, SSOException {
         if (initializationException != null) {
             debug.error("FilesRepo: throwing initialization exception");
             throw (initializationException);
         }
-        RepoSearchResults results = search(token, type, name, null, true, 0, 0,
-                null);
-        Set dns = results.getSearchResults();
-        if (dns == null || dns.size() != 1) {
-            String[] args = { NAME, name };
-            throw (new IdRepoException(IdRepoBundle.BUNDLE_NAME, IdRepoErrorCode.UNABLE_FIND_ENTRY, args));
+        // Identity equality needs a literal name. search() expands wildcards and
+        // treats an absent pattern as a request for every entry.
+        File root = new File(directory);
+        File typeDirectory = new File(root, type.getName());
+        String[] matches = isSingleFileName(name) ? typeDirectory.list((dir, entry) ->
+                name.equalsIgnoreCase(entry) && new File(dir, entry).isFile()) : null;
+        if (matches == null || matches.length != 1) {
+            throw new IdRepoException(IdRepoBundle.BUNDLE_NAME, IdRepoErrorCode.UNABLE_FIND_ENTRY,
+                    new String[] { NAME, name });
         }
-        return ("files://FilesRepo/" + type.getName() + "/" +
-            dns.iterator().next().toString());
+
+        // AMIdentity compares FQNs across realms. Scope the name to the backing
+        // directory without exposing its filesystem path in the identifier.
+        try {
+            String storeId = DigestUtils.sha256Hex(root.getCanonicalPath());
+            return "files://FilesRepo/" + storeId + "/" + type.getName() + "/" + matches[0];
+        } catch (IOException e) {
+            IdRepoException failure = new IdRepoException(IdRepoBundle.BUNDLE_NAME,
+                    IdRepoErrorCode.UNABLE_FIND_ENTRY, new String[] { NAME, name });
+            failure.initCause(e);
+            throw failure;
+        }
     }
 
     public boolean supportsAuthentication() {
