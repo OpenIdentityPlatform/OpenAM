@@ -81,6 +81,7 @@ import com.sun.identity.shared.encode.Hash;
 import com.sun.identity.shared.jaxrpc.SOAPClient;
 import com.sun.identity.sm.SchemaType;
 import org.apache.commons.codec.digest.DigestUtils;
+import org.forgerock.openam.ldap.LDAPUtils;
 import org.forgerock.openam.utils.CrestQuery;
 
 /**
@@ -287,6 +288,15 @@ public class FilesRepo extends IdRepo {
         return 0;
     }
 
+    private void notifyListener(String name, IdType type, int changeType) {
+        IdRepoListener listener = repoListener;
+        if (listener != null) {
+            // Search builds the ID RDN from an already escaped name. Give the listener
+            // the same value so its own DN escaping produces the ID issued by search.
+            listener.objectChanged(LDAPUtils.escapeValue(name), type, changeType, listener.getConfigMap());
+        }
+    }
+
     /*
      * (non-Javadoc)
      *
@@ -361,10 +371,7 @@ public class FilesRepo extends IdRepo {
                     encryptAttributes);
                 writeFile(file, attrMap);
                 // %%% Send notification (must be via a different thread)
-                if (repoListener != null) {
-                    repoListener.objectChanged(name, type, AMEvent.OBJECT_ADDED,
-                            repoListener.getConfigMap());
-                }
+                notifyListener(name, type, AMEvent.OBJECT_ADDED);
             } else {
                 // throw exception
                 throw IdRepoDuplicateObjectException.nameAlreadyExists(file.getAbsolutePath());
@@ -1031,10 +1038,7 @@ public class FilesRepo extends IdRepo {
         writeFile(file, processAttributes(answer, Collections.EMPTY_SET,
                 encryptAttributes));
         // %%% Send notification (must be via a different thread)
-        if (repoListener != null) {
-            repoListener.objectChanged(name, type, AMEvent.OBJECT_CHANGED,
-                    repoListener.getConfigMap());
-        }
+        notifyListener(name, type, AMEvent.OBJECT_CHANGED);
     }
 
     /*
@@ -1236,10 +1240,7 @@ public class FilesRepo extends IdRepo {
         writeFile(file, processAttributes(answer, Collections.EMPTY_SET,
                 encryptAttributes));
         // %%% Send notification (must be via a different thread)
-        if (repoListener != null) {
-            repoListener.objectChanged(name, type, AMEvent.OBJECT_CHANGED,
-                    repoListener.getConfigMap());
-        }
+        notifyListener(name, type, AMEvent.OBJECT_CHANGED);
     }
 
     /*
@@ -1821,18 +1822,10 @@ public class FilesRepo extends IdRepo {
                     // send notficiation to supported type.
                     Set supportedTypes = repo.getSupportedTypes();
                     Iterator supTypeIter = supportedTypes.iterator();
+                    int changeType = file.exists() ? AMEvent.OBJECT_CHANGED : AMEvent.OBJECT_REMOVED;
                     while (supTypeIter.hasNext()) {
                         IdType idType = (IdType) supTypeIter.next();
-                        // Send notification
-                        if (file.exists()) {
-                            repo.repoListener.objectChanged(file.getName(),
-                                idType, AMEvent.OBJECT_CHANGED,
-                                repo.repoListener.getConfigMap());
-                        } else {
-                            repo.repoListener.objectChanged(file.getName(),
-                                idType, AMEvent.OBJECT_REMOVED,
-                                repo.repoListener.getConfigMap());
-                        }
+                        repo.notifyListener(file.getName(), idType, changeType);
                     }
                     if (debug.messageEnabled()) {
                         debug.message("CacheUpdateRunnable: " +
