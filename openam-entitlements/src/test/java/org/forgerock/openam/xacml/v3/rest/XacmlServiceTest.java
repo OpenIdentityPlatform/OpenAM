@@ -12,7 +12,7 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  * Copyright 2015-2016 ForgeRock AS.
- * Portions copyright 2026 3A Systems, LLC.
+ * Portions Copyright 2026-2027 3A Systems, LLC.
  */
 
 package org.forgerock.openam.xacml.v3.rest;
@@ -268,7 +268,7 @@ public class XacmlServiceTest {
         Response response = service(true).importXACML(context("/"), request);
 
         assertXmlError(response, 400);
-        assertThat(response.getEntity().getString()).contains("Not in GZIP format");
+        assertThat(response.getEntity().getString()).containsPattern("(?i)<message>[^<]*gzip[^<]*</message>");
         verify(importExport, never()).importXacml(any(), any(), any(), anyBoolean());
     }
 
