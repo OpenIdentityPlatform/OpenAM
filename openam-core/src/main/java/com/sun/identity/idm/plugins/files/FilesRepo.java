@@ -25,7 +25,7 @@
  * $Id: FilesRepo.java,v 1.22 2008/07/02 17:21:21 kenwho Exp $
  *
  * Portions Copyrighted 2011-2016 ForgeRock AS.
- * Portions Copyrighted 2026 3A Systems LLC.
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 package com.sun.identity.idm.plugins.files;
 
@@ -47,6 +47,7 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -79,6 +80,8 @@ import com.sun.identity.shared.debug.Debug;
 import com.sun.identity.shared.encode.Hash;
 import com.sun.identity.shared.jaxrpc.SOAPClient;
 import com.sun.identity.sm.SchemaType;
+import org.apache.commons.codec.digest.DigestUtils;
+import org.forgerock.openam.ldap.LDAPUtils;
 import org.forgerock.openam.utils.CrestQuery;
 
 /**
@@ -168,6 +171,9 @@ public class FilesRepo extends IdRepo {
 
     // IdRepo listner to send notifications
     IdRepoListener repoListener;
+
+    // The plugin cache supplies the realm at registration. Keep it through listener removal.
+    private String realmPrefix = "";
 
     // Initialization exception
     IdRepoException initializationException;
@@ -275,8 +281,20 @@ public class FilesRepo extends IdRepo {
         if (debug.messageEnabled()) {
             debug.message("FilesRepo addListener called");
         }
+        Map<?, ?> config = listener == null ? null : listener.getConfigMap();
+        String realm = config == null ? null : (String) config.get("realm");
+        realmPrefix = realm == null ? "" : realm.toLowerCase(Locale.ROOT) + '\0';
         repoListener = listener;
         return 0;
+    }
+
+    private void notifyListener(String name, IdType type, int changeType) {
+        IdRepoListener listener = repoListener;
+        if (listener != null) {
+            // Search builds the ID RDN from an already escaped name. Give the listener
+            // the same value so its own DN escaping produces the ID issued by search.
+            listener.objectChanged(LDAPUtils.escapeValue(name), type, changeType, listener.getConfigMap());
+        }
     }
 
     /*
@@ -353,10 +371,7 @@ public class FilesRepo extends IdRepo {
                     encryptAttributes);
                 writeFile(file, attrMap);
                 // %%% Send notification (must be via a different thread)
-                if (repoListener != null) {
-                    repoListener.objectChanged(name, type, AMEvent.OBJECT_ADDED,
-                            repoListener.getConfigMap());
-                }
+                notifyListener(name, type, AMEvent.OBJECT_ADDED);
             } else {
                 // throw exception
                 throw IdRepoDuplicateObjectException.nameAlreadyExists(file.getAbsolutePath());
@@ -1023,10 +1038,7 @@ public class FilesRepo extends IdRepo {
         writeFile(file, processAttributes(answer, Collections.EMPTY_SET,
                 encryptAttributes));
         // %%% Send notification (must be via a different thread)
-        if (repoListener != null) {
-            repoListener.objectChanged(name, type, AMEvent.OBJECT_CHANGED,
-                    repoListener.getConfigMap());
-        }
+        notifyListener(name, type, AMEvent.OBJECT_CHANGED);
     }
 
     /*
@@ -1228,10 +1240,7 @@ public class FilesRepo extends IdRepo {
         writeFile(file, processAttributes(answer, Collections.EMPTY_SET,
                 encryptAttributes));
         // %%% Send notification (must be via a different thread)
-        if (repoListener != null) {
-            repoListener.objectChanged(name, type, AMEvent.OBJECT_CHANGED,
-                    repoListener.getConfigMap());
-        }
+        notifyListener(name, type, AMEvent.OBJECT_CHANGED);
     }
 
     /*
@@ -1359,21 +1368,35 @@ public class FilesRepo extends IdRepo {
         }
     }
 
+    @Override
     public String getFullyQualifiedName(SSOToken token, IdType type,
             String name) throws IdRepoException, SSOException {
         if (initializationException != null) {
             debug.error("FilesRepo: throwing initialization exception");
             throw (initializationException);
         }
-        RepoSearchResults results = search(token, type, name, null, true, 0, 0,
-                null);
-        Set dns = results.getSearchResults();
-        if (dns != null || dns.size() != 1) {
-            String[] args = { NAME, name };
-            throw (new IdRepoException(IdRepoBundle.BUNDLE_NAME, IdRepoErrorCode.UNABLE_FIND_ENTRY, args));
+        // Identity equality needs a literal name. search() expands wildcards and
+        // treats an absent pattern as a request for every entry.
+        File root = new File(directory);
+        File typeDirectory = new File(root, type.getName());
+        String[] matches = isSingleFileName(name) ? typeDirectory.list((dir, entry) ->
+                name.equalsIgnoreCase(entry) && new File(dir, entry).isFile()) : null;
+        if (matches == null || matches.length != 1) {
+            throw new IdRepoException(IdRepoBundle.BUNDLE_NAME, IdRepoErrorCode.UNABLE_FIND_ENTRY,
+                    new String[] { NAME, name });
         }
-        return ("files://FilesRepo/" + type.getName() + "/" +
-            dns.iterator().next().toString());
+
+        // AMIdentity hashes the realm as part of the universal ID. Sharing a directory
+        // across realms must not make two distinct universal IDs equal via a file FQN.
+        try {
+            String storeId = DigestUtils.sha256Hex(realmPrefix + root.getCanonicalPath());
+            return "files://FilesRepo/" + storeId + "/" + type.getName() + "/" + matches[0];
+        } catch (IOException e) {
+            IdRepoException failure = new IdRepoException(IdRepoBundle.BUNDLE_NAME,
+                    IdRepoErrorCode.UNABLE_FIND_ENTRY, new String[] { NAME, name });
+            failure.initCause(e);
+            throw failure;
+        }
     }
 
     public boolean supportsAuthentication() {
@@ -1799,18 +1822,10 @@ public class FilesRepo extends IdRepo {
                     // send notficiation to supported type.
                     Set supportedTypes = repo.getSupportedTypes();
                     Iterator supTypeIter = supportedTypes.iterator();
+                    int changeType = file.exists() ? AMEvent.OBJECT_CHANGED : AMEvent.OBJECT_REMOVED;
                     while (supTypeIter.hasNext()) {
                         IdType idType = (IdType) supTypeIter.next();
-                        // Send notification
-                        if (file.exists()) {
-                            repo.repoListener.objectChanged(file.getName(),
-                                idType, AMEvent.OBJECT_CHANGED,
-                                repo.repoListener.getConfigMap());
-                        } else {
-                            repo.repoListener.objectChanged(file.getName(),
-                                idType, AMEvent.OBJECT_REMOVED,
-                                repo.repoListener.getConfigMap());
-                        }
+                        repo.notifyListener(file.getName(), idType, changeType);
                     }
                     if (debug.messageEnabled()) {
                         debug.message("CacheUpdateRunnable: " +
