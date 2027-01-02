@@ -67,7 +67,13 @@ define([
         store.default.dispatch(creators.sessionAddInfo({ realm }));
     }
 
-    obj.begin = function (options) {
+    // A poll can finish after navigation, including during a retry or a chained submission.
+    // Check ownership before changing shared authentication state or following a failure URL.
+    function isStalePoll (isCurrentPoll) {
+        return isCurrentPoll && !isCurrentPoll();
+    }
+
+    obj.begin = function (options, isCurrentPoll) {
         knownAuth = _.clone(Configuration.globalData.auth);
         const fragmentParams = URIUtils.getCurrentFragmentQueryString();
         const urlAndParams = addQueryStringToUrl(
@@ -87,14 +93,19 @@ define([
         _.assign(serviceCall, options);
         return obj.serviceCall(serviceCall).then((requirements) => requirements,
             (jqXHR) => {
+                if (isStalePoll(isCurrentPoll)) {
+                    return $.Deferred().reject().promise();
+                }
                 // some auth processes might throw an error fail immediately
                 const errorBody = $.parseJSON(jqXHR.responseText);
                 // if the error body contains an authId, then we might be able to
                 // continue on after this error to the next module in the chain
                 if (errorBody.hasOwnProperty("authId")) {
-                    return obj.submitRequirements(errorBody)
+                    return obj.submitRequirements(errorBody, undefined, isCurrentPoll)
                         .then((requirements) => {
-                            obj.resetProcess();
+                            if (!isStalePoll(isCurrentPoll)) {
+                                obj.resetProcess();
+                            }
                             return requirements;
                         }, () => errorBody
                     );
@@ -129,14 +140,18 @@ define([
             addRealmToStore(requirements.realm);
         }
     };
-    obj.submitRequirements = function (requirements, options) {
+    obj.submitRequirements = function (requirements, options, isCurrentPoll) {
         const processSucceeded = (requirements) => {
-            obj.handleRequirements(requirements);
+            if (!isStalePoll(isCurrentPoll)) {
+                obj.handleRequirements(requirements);
+            }
             return requirements;
         };
         const processFailed = (reason) => {
             const failedStage = requirementList.length;
-            obj.resetProcess();
+            if (!isStalePoll(isCurrentPoll)) {
+                obj.resetProcess();
+            }
             return [failedStage, reason];
         };
         const goToFailureUrl = (failureUrl) => {
@@ -162,6 +177,9 @@ define([
         };
         _.assign(serviceCall, options);
         return obj.serviceCall(serviceCall).then(processSucceeded, (jqXHR) => {
+            if (isStalePoll(isCurrentPoll)) {
+                return $.Deferred().reject().promise();
+            }
             var oldReqs,
                 errorBody,
                 currentStage = requirementList.length,
@@ -178,7 +196,10 @@ define([
                     return $.Deferred().reject(currentStage, reasonThatWillNotBeDisplayed).promise();
                 }
 
-                return obj.begin().then((requirements) => {
+                return obj.begin(undefined, isCurrentPoll).then((requirements) => {
+                    if (isStalePoll(isCurrentPoll)) {
+                        return requirements;
+                    }
                     obj.handleRequirements(requirements);
                     if (requirements.hasOwnProperty("authId")) {
                         if (currentStage === 1) {
@@ -187,7 +208,8 @@ define([
                              * try to do it again immediately.
                              */
                             oldReqs.authId = requirements.authId;
-                            return obj.submitRequirements(oldReqs).then(processSucceeded, processFailed);
+                            return obj.submitRequirements(oldReqs, undefined, isCurrentPoll)
+                                .then(processSucceeded, processFailed);
                         } else {
                             // restart the process at the beginning
                             EventManager.sendEvent(Constants.EVENT_DISPLAY_MESSAGE_REQUEST, "loginTimeout");
@@ -213,7 +235,8 @@ define([
                 // if the error body has an authId property, then we may be
                 // able to advance beyond this error
                 if (errorBody.hasOwnProperty("authId")) {
-                    return obj.submitRequirements(errorBody).then(processSucceeded, processFailed);
+                    return obj.submitRequirements(errorBody, undefined, isCurrentPoll)
+                        .then(processSucceeded, processFailed);
                 } else {
                     obj.resetProcess();
                     Messages.addMessage({
@@ -244,19 +267,24 @@ define([
         return _.get(auth, "urlParams.authIndexType") !== _.get(knownAuth, "urlParams.authIndexType") ||
             _.get(auth, "urlParams.authIndexValue") !== _.get(knownAuth, "urlParams.authIndexValue");
     }
-    obj.getRequirements = function (args) {
+    obj.getRequirements = function (args, isCurrentPoll) {
         if (AuthenticationToken.get() &&
             !(requirementList.length !== 0 && _.some(_.last(requirementList).callbacks, "type", "RedirectCallback"))) {
             return obj.submitRequirements(_.extend({ authId: AuthenticationToken.get() },
-                Configuration.globalData.auth.urlParams)).done(() => {
+                Configuration.globalData.auth.urlParams), undefined, isCurrentPoll).done(() => {
+                    if (isStalePoll(isCurrentPoll)) {
+                        return;
+                    }
                     knownAuth = _.clone(Configuration.globalData.auth);
                     AuthenticationToken.remove();
                 });
         } else if (requirementList.length === 0 || hasRealmChanged() || hasAuthIndexChanged()) {
             obj.resetProcess();
-            return obj.begin(args)
+            return obj.begin(args, isCurrentPoll)
                 .then((requirements) => {
-                    obj.handleRequirements(requirements);
+                    if (!isStalePoll(isCurrentPoll)) {
+                        obj.handleRequirements(requirements);
+                    }
                     return requirements;
                 }, (error) => error);
         } else {

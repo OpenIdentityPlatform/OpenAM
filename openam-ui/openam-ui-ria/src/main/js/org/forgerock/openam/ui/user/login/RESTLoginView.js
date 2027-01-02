@@ -18,6 +18,7 @@
 define([
     "jquery",
     "lodash",
+    "ThemeManager",
     "org/forgerock/commons/ui/common/main/AbstractView",
     "org/forgerock/openam/ui/user/services/AuthNService",
     "org/forgerock/commons/ui/common/components/BootstrapDialog",
@@ -29,20 +30,24 @@ define([
     "handlebars",
     "org/forgerock/commons/ui/common/main/i18nManager",
     "org/forgerock/commons/ui/common/components/Messages",
+    "org/forgerock/openam/ui/user/login/LoginFailureView",
     "org/forgerock/openam/ui/user/login/RESTLoginHelper",
     "org/forgerock/openam/ui/common/util/isRealmChanged",
     "org/forgerock/commons/ui/common/main/Router",
     "org/forgerock/commons/ui/common/main/SessionManager",
     "org/forgerock/commons/ui/common/util/UIUtils",
     "org/forgerock/commons/ui/common/util/URIUtils",
+    "org/forgerock/openam/ui/user/login/loginRendering",
     "org/forgerock/openam/ui/user/login/logout",
     "org/forgerock/openam/ui/common/util/uri/query",
     "org/forgerock/openam/ui/user/login/gotoUrl",
     "org/forgerock/openam/ui/user/login/tokens/SessionToken",
     "store/index"
-], ($, _, AbstractView, AuthNService, BootstrapDialog, Configuration, Constants, CookieHelper, EventManager, Form2js,
-    Handlebars, i18nManager, Messages, RESTLoginHelper, isRealmChanged, Router, SessionManager, UIUtils,
-    URIUtils, logout, query, gotoUrl, SessionToken, store) => {
+], ($, _, ThemeManager, AbstractView, AuthNService, BootstrapDialog, Configuration, Constants, CookieHelper,
+    EventManager, Form2js, Handlebars, i18nManager, Messages, LoginFailureView, RESTLoginHelper, isRealmChanged,
+    Router, SessionManager, UIUtils, URIUtils, loginRendering, logout, query, gotoUrl, SessionToken, store) => {
+    const LOGIN_RENDER_TIMEOUT_MS = 15000;
+
     isRealmChanged = isRealmChanged.default;
 
     function hasSsoRedirectOrPost (goto) {
@@ -54,8 +59,6 @@ define([
     }
 
     function populateTemplate () {
-        var self = this;
-
         // self-service links should be shown only on the first stage of the username/password stages
 
         this.data.firstUserNamePassStage = Configuration.globalData.auth.currentStage === 1 &&
@@ -70,28 +73,38 @@ define([
         // and should not show on the upgrade session page
         this.data.showSocialLogin = this.data.firstUserNamePassStage && !Configuration.loggedUser &&
                                         !_.isEmpty(Configuration.globalData.socialImplementations);
+    }
 
-        if (Configuration.backgroundLogin) {
-            this.prefillLoginData();
+    function showLoginDialog (content) {
+        const dialog = BootstrapDialog.show({
+            title: $.t("common.form.sessionExpired"),
+            cssClass: "login-dialog",
+            // A backdrop transition defers attaching the dialog past the render deadline.
+            animate: false,
+            closable: false,
+            message: content
+        });
+        // BootstrapDialog leaves aria-hidden on the visible modal.
+        dialog.getModal().removeAttr("aria-hidden");
+        return dialog;
+    }
 
-            BootstrapDialog.show({
-                title: $.t("common.form.sessionExpired"),
-                cssClass: "login-dialog",
-                closable: false,
-                message: $("<div></div>"),
-                onshow () {
-                    var dialog = this;
-                    // change the target element of the view
-                    self.noBaseTemplate = true;
-                    self.element = dialog.message;
-                },
-                onshown () {
-                    // return back to the default state
-                    delete self.noBaseTemplate;
-                    self.element = "#content";
-                }
-            });
+    function showLocalError (attempt, timedOut, retry) {
+        const panel = loginRendering.error(retry, timedOut);
+
+        if (attempt.background) {
+            if (attempt.dialogTarget) {
+                attempt.dialogTarget.empty().append(panel);
+            } else {
+                attempt.dialog = showLoginDialog(panel);
+            }
+        } else {
+            const content = $("#content");
+            const target = content.length ? content : $("#wrapper");
+            target.empty().append(panel);
         }
+
+        panel.trigger("focus");
     }
 
     function routeToLoginUnavailable (fragmentParams) {
@@ -115,6 +128,153 @@ define([
         return _.some(requirements.callbacks, "type", "PollingWaitCallback");
     }
 
+    function loginRouteArguments () {
+        return loginRendering.routeArguments(Router.configuration.routes.login) || URIUtils.getCurrentFragment();
+    }
+
+    function loginContext () {
+        return {
+            route: Router.currentRoute,
+            routeArguments: loginRouteArguments(),
+            background: Boolean(Configuration.backgroundLogin)
+        };
+    }
+
+    function isCurrentContext (context) {
+        if (context.background) {
+            return Boolean(Configuration.backgroundLogin);
+        }
+
+        return !Configuration.backgroundLogin &&
+            Router.currentRoute === context.route &&
+            _.isEqual(loginRouteArguments(), context.routeArguments);
+    }
+
+    function isCurrentAttempt (view, attempt) {
+        return view._loginAttempt === attempt &&
+            isCurrentContext(attempt);
+    }
+
+    function clearRenderTimer (attempt) {
+        clearTimeout(attempt.renderTimer);
+        delete attempt.renderTimer;
+    }
+
+    function stopPolling (view, attempt) {
+        clearTimeout(attempt.pollTimer);
+        delete attempt.pollTimer;
+
+        if (view._loginAttempt === attempt) {
+            view.pollingInProgress = false;
+        }
+    }
+
+    function invalidateAttempt (view, attempt, error) {
+        if (!attempt) {
+            return;
+        }
+
+        clearRenderTimer(attempt);
+        stopPolling(view, attempt);
+
+        if (attempt.onNavigation) {
+            $(window).off("hashchange", attempt.onNavigation);
+            delete attempt.onNavigation;
+        }
+
+        if (view._loginAttempt === attempt) {
+            if (attempt.request && !isCurrentContext(attempt)) {
+                attempt.request.interrupted = true;
+            }
+            delete view._loginAttempt;
+        }
+
+        if (attempt.deferred.state() === "pending") {
+            attempt.deferred.reject(error);
+        }
+    }
+
+    function expireLoginRender (view, attempt) {
+        if (view._loginAttempt !== attempt || attempt.deferred.state() !== "pending") {
+            return;
+        }
+
+        if (!isCurrentContext(attempt)) {
+            invalidateAttempt(view, attempt);
+            return;
+        }
+
+        view._evictLoginPartials();
+        invalidateAttempt(view, attempt, new Error("Login form rendering timed out"));
+        showLocalError(attempt, true, () => window.location.reload());
+    }
+
+    function renderingAllowed (view, attempt) {
+        if (!isCurrentAttempt(view, attempt) || attempt.deferred.state() !== "pending") {
+            return false;
+        }
+
+        // A continuation can run after the deadline but before the timer is dispatched.
+        if (Date.now() >= attempt.deadline) {
+            expireLoginRender(view, attempt);
+            return false;
+        }
+
+        return true;
+    }
+
+    function schedulePoll (view, attempt, deadline) {
+        if (deadline === undefined || !isCurrentAttempt(view, attempt)) {
+            return;
+        }
+
+        clearTimeout(attempt.pollTimer);
+
+        attempt.pollTimer = _.delay(() => {
+            delete attempt.pollTimer;
+
+            if (!isCurrentAttempt(view, attempt) ||
+                !hasPollingCallback(view.reqs)) {
+                return;
+            }
+
+            view.pollingInProgress = true;
+
+            EventManager.sendEvent(Constants.EVENT_LOGIN_REQUEST, {
+                isCurrentPoll: () => isCurrentAttempt(view, attempt),
+                suppressSpinner: true
+            });
+        }, Math.max(0, deadline - Date.now()));
+    }
+
+    function failLoginRender (view, attempt, error) {
+        const current = isCurrentAttempt(view, attempt);
+
+        invalidateAttempt(view, attempt, error);
+
+        if (!current) {
+            return;
+        }
+
+        if (attempt.background) {
+            showLocalError(attempt, false, () => {
+                attempt.dialog.close();
+                if (isCurrentContext(attempt)) {
+                    view.render();
+                }
+            });
+            return;
+        }
+
+        const params = RESTLoginHelper.filterUrlParams(
+            query.parseParameters(URIUtils.getCurrentFragmentQueryString())
+        );
+
+        routeToLoginUnavailable(`/${params}`);
+        // Page configuration can wait indefinitely for a session check before calling render.
+        LoginFailureView.showRetry();
+    }
+
     /**
      * Checks if the "ConfirmationCallback" is present on the current stage.
      * @param {Object} requirements Information about current stage
@@ -122,6 +282,218 @@ define([
      */
     function hasConfirmationCallback (requirements) {
         return _.some(requirements.callbacks, "type", "ConfirmationCallback");
+    }
+
+    function callbackPartialName (callback) {
+        const output = callback.output || [];
+
+        switch (callback.type) {
+            case "PasswordCallback":
+                return "Password";
+            case "TextInputCallback":
+                return "TextInput";
+            case "TextOutputCallback": {
+                const type = _.find(output, { name: "messageType" });
+                // Magic number 4 is for a <script>, taken from ScriptTextOutputCallback.java
+                return type && type.value === "4"
+                    ? "ScriptTextOutput" : "TextOutput";
+            }
+            case "ConfirmationCallback": {
+                const options = _.find(output, { name: "options" });
+                return options && options.value && options.value.length
+                    ? "Confirmation" : null;
+            }
+            case "ChoiceCallback": {
+                const choices = _.find(output, { name: "choices" });
+                return choices && choices.value !== undefined ? "Choice" : null;
+            }
+            case "HiddenValueCallback":
+                return "HiddenValue";
+            case "RedirectCallback":
+                return "Redirect";
+            case "PollingWaitCallback":
+                return "PollingWait";
+            default:
+                return "Default";
+        }
+    }
+
+    function renderCallback (renderOptions) {
+        var result = "", self = this, prompt = "", options, defaultOption, btnClass = "", renderContext;
+
+        const partialName = callbackPartialName(this);
+
+        if (!partialName) {
+            return new Handlebars.SafeString("");
+        }
+
+        _.find(this.output, function (obj) {
+            if (obj.name === "prompt" && obj.value !== undefined && obj.value.length) {
+                prompt = obj.value.replace(/:$/, "");
+            }
+        });
+
+        function generateId (name) {
+            return _.isEmpty(name) ? "" : _.camelCase(name);
+        }
+
+        renderContext = {
+            id: generateId(this.input.name),
+            index: this.input.index,
+            value: this.input.value,
+            prompt
+        };
+
+        function renderPartial (context) {
+            return _.find(renderOptions.partials || Handlebars.partials, (code, templateName) =>
+                templateName.indexOf(`login/_${partialName}`) !== -1
+            )(_.merge(renderContext, context), renderOptions);
+        }
+
+        switch (this.type) {
+            case "TextOutputCallback":
+                options = {
+                    message: _.find(this.output, { name: "message" }),
+                    type: _.find(this.output, { name: "messageType" })
+                };
+
+                if (partialName === "ScriptTextOutput") {
+                    result += renderPartial({
+                        messageValue: options.message.value
+                    });
+                } else {
+                    result += renderPartial({
+                        typeValue: options.type.value,
+                        messageValue: options.message.value
+                    });
+                }
+                break;
+            case "ConfirmationCallback":
+                options = _.find(this.output, { name: "options" });
+
+                // if there is only one option then mark it as default.
+                defaultOption = options.value.length > 1
+                    ? _.find(this.output, { name: "defaultOption" }) : { "value": 0 };
+
+                _.each(options.value, function (option, key) {
+                    btnClass = (defaultOption && defaultOption.value === key) ? "btn-primary" : "btn-default";
+                    result += renderPartial({
+                        btnClass,
+                        key,
+                        option
+                    });
+                });
+                break;
+            case "ChoiceCallback":
+                options = _.find(this.output, { name: "choices" });
+
+                result += renderPartial({
+                    values: _.map(options.value, function (option, key) {
+                        return {
+                            active: self.input.value === key,
+                            key,
+                            value: option
+                        };
+                    })
+                });
+                break;
+            default:
+                result += renderPartial();
+                break;
+        }
+
+        return new Handlebars.SafeString(result);
+    }
+
+    function discoverPartials (source, data) {
+        const template = Handlebars.compile(source);
+        const missing = {};
+        const partials = {};
+        const helpers = {
+            callbackRender () {
+                return renderCallback.call(this, { helpers, partials });
+            }
+        };
+
+        // Only selected branches call these local placeholders. Replace each one with its
+        // loaded partial so the next pass can discover nested calls with their actual context.
+        _.each(UIUtils.configuration.partialUrls, (url) => {
+            const name = url.replace(/(^partials\/)|(\.html$)/g, "");
+            partials[name] = () => {
+                missing[name] = url;
+                return "";
+            };
+        });
+
+        return () => {
+            template(data, { helpers, partials });
+            if (_.isEmpty(missing)) {
+                return null;
+            }
+            return $.when(..._.map(missing, (url, name) => UIUtils.preloadPartial(url, true).then(() => {
+                partials[name] = Handlebars.partials[name];
+                delete missing[name];
+            })));
+        };
+    }
+
+    function selectLoginTemplate (view, template, current) {
+        const rejected = (error) => $.Deferred().reject(error).promise();
+
+        function dependenciesFor (url) {
+            return ThemeManager.getTheme().then((theme) => {
+                if (!current()) {
+                    return rejected();
+                }
+
+                const key = (theme.path || "") + url;
+                // With null data UIUtils fetches the raw source, including the theme's default-path
+                // fallback. A cache hit always compiles, so read the cached source directly.
+                const source = UIUtils.templates[key] || UIUtils.compileTemplate(url, null);
+                return $.when(source).then((html) => {
+                    if (!current()) {
+                        return rejected();
+                    }
+
+                    UIUtils.templates[key] = html;
+                    const data = _.extend({}, Configuration.globalData, view.data, { theme });
+                    return { data, discover: discoverPartials(html, data) };
+                });
+            });
+        }
+
+        function prepare (url, fallback) {
+            if (!current()) {
+                return rejected();
+            }
+
+            return dependenciesFor(url).then(({ data, discover }) => {
+                // Only a missing or invalid template selects the fallback. A required partial
+                // that failed to load must reach the render error handler.
+                function compileWhenReady () {
+                    if (!current()) {
+                        return rejected();
+                    }
+
+                    let pending;
+                    try {
+                        pending = discover();
+                    } catch (error) {
+                        return fallback(error);
+                    }
+                    if (pending) {
+                        return pending.then(compileWhenReady);
+                    }
+
+                    return UIUtils.compileTemplate(url, data).then((compiled) => {
+                        return typeof compiled === "string" ? url : fallback();
+                    }, fallback);
+                }
+                return compileWhenReady();
+            }, fallback);
+        }
+
+        return prepare(template, () => prepare(view.genericTemplate, rejected));
     }
 
     function getFragmentParamString () {
@@ -137,6 +509,15 @@ define([
         data: {},
         events: {
             "click input[type=submit]": "formSubmit"
+        },
+
+        initialize () {
+            AbstractView.prototype.initialize.call(this);
+            EventManager.registerListener(Constants.EVENT_REQUEST_RESEND_REQUIRED, () => {
+                if (this.unlock) {
+                    this.unlock();
+                }
+            });
         },
 
         handleExistingSession (requirements) {
@@ -247,7 +628,27 @@ define([
             });
         },
 
+        rebind () {
+            // A protected route can redirect to the same login view without mounting a new view.
+            const request = this._loginRequest;
+            if (request && request.interrupted && isCurrentContext(request)) {
+                this.render(request.args);
+            } else {
+                AbstractView.prototype.rebind.call(this);
+            }
+        },
+
         render (args) {
+            const request = loginContext();
+            request.args = args;
+            this._loginRequest = request;
+
+            const previous = this._loginAttempt;
+
+            if (previous && previous.deferred.state() === "pending") {
+                invalidateAttempt(this, previous);
+            }
+
             const addtionalArguments = args ? args[1] : undefined;
             let params = {};
             const auth = Configuration.globalData.auth;
@@ -269,6 +670,10 @@ define([
             }
 
             AuthNService.getRequirements().then(_.bind(function (reqs) {
+                if (this._loginRequest !== request || !isCurrentContext(request)) {
+                    request.interrupted = true;
+                    return;
+                }
 
                 // Clear out existing session if instructed
                 if (SessionToken.isAuthenticated(reqs) && params.arg === "newsession") {
@@ -280,7 +685,7 @@ define([
                 if (SessionToken.isAuthenticated(reqs)) {
                     this.handleExistingSession(reqs);
                 } else { // We aren't logged in yet, so render a form...
-                    this.renderForm(reqs, params);
+                    this.renderForm(reqs, params, request);
 
                     if (CookieHelper.getCookie("invalidRealm")) {
                         CookieHelper.deleteCookie("invalidRealm");
@@ -288,6 +693,11 @@ define([
                     }
                 }
             }, this), _.bind(function (error) {
+                if (this._loginRequest !== request || !isCurrentContext(request)) {
+                    request.interrupted = true;
+                    return;
+                }
+
                 if (error) {
                     Messages.addMessage({
                         type: Messages.TYPE_DANGER,
@@ -308,12 +718,13 @@ define([
 
             }, this));
         },
-        renderForm (reqs, urlParams) {
+        renderForm (reqs, urlParams, request) {
+            const startedAt = Date.now();
             var requirements = _.clone(reqs),
                 promise = $.Deferred(),
                 usernamePasswordStages = ["DataStore1", "AD1", "JDBC1", "LDAP1", "Membership1", "RADIUS1"],
-                template,
                 self = this;
+            let pollDeadline;
 
             this.userNamePasswordStage = _.contains(usernamePasswordStages, reqs.stage);
 
@@ -340,15 +751,8 @@ define([
                         window.location.replace(redirectCallback.redirectUrl);
                     }
                 } else if (element.type === "PollingWaitCallback") {
-                    const pollingWaitTimeoutMs = _.find(element.output, { name: "waitTime" }).value;
-
-                    _.delay(() => {
-                        this.pollingInProgress = true;
-
-                        if (hasPollingCallback(this.reqs)) {
-                            EventManager.sendEvent(Constants.EVENT_LOGIN_REQUEST, { suppressSpinner: true });
-                        }
-                    }, pollingWaitTimeoutMs);
+                    const waitTime = _.find(element.output, { name: "waitTime" });
+                    pollDeadline = Date.now() + Number(waitTime.value);
                 }
 
                 requirements.callbacks.push({
@@ -377,31 +781,118 @@ define([
                 });
             }
 
+            const previous = this._loginAttempt;
+            const context = request || loginContext();
+
+            const repeatPoll = previous &&
+                this.pollingInProgress &&
+                previous.stage === reqs.stage &&
+                hasPollingCallback(reqs) &&
+                isCurrentAttempt(this, previous);
+
             this.reqs = reqs;
             this.data.reqs = requirements;
 
-            const pollingInProgress = this.pollingInProgress && hasPollingCallback(reqs);
-
-            // Is there an attempt at autologin happening?
-            // if yes then don't render the form until it fails one time
+            // Wait for the first autologin attempt to fail before displaying the form.
             if (urlParams.IDToken1 && Configuration.globalData.auth.autoLoginAttempts === 1) {
                 Configuration.globalData.auth.autoLoginAttempts++;
-            } else if (!pollingInProgress) {
-                // Attempt to load a stage-specific template to render this form.  If not found, use the generic one.
-                template = `templates/openam/authn/${reqs.stage}.html`;
-                UIUtils.compileTemplate(template, _.extend({}, Configuration.globalData, this.data))
-                    .always(function (compiledTemplate) {
-                        // A rendered template will be a string; an error will be an object
-                        self.template = typeof compiledTemplate === "string" ? template : self.genericTemplate;
-
-                        populateTemplate.call(self);
-                        self.parentRender(function () {
-                            self.prefillLoginData();
-                            // Resolve a promise when all templates will be loaded
-                            promise.resolve();
-                        });
-                    });
+                return promise.resolve();
             }
+
+            if (repeatPoll) {
+                previous.request = request;
+                schedulePoll(this, previous, pollDeadline);
+                return promise.resolve();
+            }
+
+            invalidateAttempt(this, previous);
+
+            const attempt = _.extend({}, context, {
+                request,
+                stage: reqs.stage,
+                deferred: promise,
+                deadline: startedAt + LOGIN_RENDER_TIMEOUT_MS
+            });
+
+            this._loginAttempt = attempt;
+
+            const current = () => renderingAllowed(self, attempt);
+
+            attempt.renderTimer = window.setTimeout(
+                () => expireLoginRender(self, attempt),
+                Math.max(0, attempt.deadline - Date.now())
+            );
+
+            attempt.onNavigation = () => {
+                if (!isCurrentAttempt(self, attempt)) {
+                    invalidateAttempt(self, attempt);
+                }
+            };
+
+            $(window).on("hashchange", attempt.onNavigation);
+
+            promise.always(() => {
+                clearRenderTimer(attempt);
+                delete self._initialPartialFailures;
+            });
+
+            if (!current()) {
+                invalidateAttempt(self, attempt);
+                return promise;
+            }
+
+            const template = `templates/openam/authn/${reqs.stage}.html`;
+            populateTemplate.call(self);
+
+            selectLoginTemplate(self, template, current)
+                .then((selected) => {
+                    if (!current()) {
+                        return $.Deferred().reject().promise();
+                    }
+
+                    self.template = selected;
+                    if (attempt.background) {
+                        attempt.dialogTarget = $("<div>");
+                        attempt.dialog = showLoginDialog(attempt.dialogTarget);
+                        attempt.dialog.getModal().one("hidden.bs.modal", () => invalidateAttempt(self, attempt));
+                    }
+
+                    return loginRendering.render(self, current, attempt.dialogTarget);
+                })
+                .done(() => {
+                    if (!current()) {
+                        return;
+                    }
+
+                    self.prefillLoginData();
+
+                    if (!current()) {
+                        return;
+                    }
+
+                    clearRenderTimer(attempt);
+                    promise.resolve();
+
+                    if (pollDeadline === undefined) {
+                        invalidateAttempt(self, attempt);
+                    } else {
+                        schedulePoll(self, attempt, pollDeadline);
+                    }
+                })
+                .fail((error) => {
+                    if (self._loginAttempt !== attempt || promise.state() !== "pending") {
+                        return;
+                    }
+
+                    if (!isCurrentAttempt(self, attempt)) {
+                        invalidateAttempt(self, attempt, error);
+                    } else if (Date.now() >= attempt.deadline) {
+                        expireLoginRender(self, attempt);
+                    } else {
+                        failLoginRender(self, attempt, error);
+                    }
+                });
+
             return promise;
         },
         prefillLoginData () {
@@ -449,92 +940,7 @@ define([
     });
 
     Handlebars.registerHelper("callbackRender", function () {
-        var result = "", self = this, prompt = "", options, defaultOption, btnClass = "", renderContext;
-
-        _.find(this.output, function (obj) {
-            if (obj.name === "prompt" && obj.value !== undefined && obj.value.length) {
-                prompt = obj.value.replace(/:$/, "");
-            }
-        });
-
-        function generateId (name) {
-            return _.isEmpty(name) ? "" : _.camelCase(name);
-        }
-
-        renderContext = {
-            id: generateId(this.input.name),
-            index: this.input.index,
-            value: this.input.value,
-            prompt
-        };
-
-        function renderPartial (name, context) {
-            return _.find(Handlebars.partials, (code, templateName) => {
-                return templateName.indexOf(`login/_${name}`) !== -1;
-            })(_.merge(renderContext, context));
-        }
-
-        switch (this.type) {
-            case "PasswordCallback": result += renderPartial("Password"); break;
-            case "TextInputCallback": result += renderPartial("TextInput"); break;
-            case "TextOutputCallback":
-                options = {
-                    message: _.find(this.output, { name: "message" }),
-                    type: _.find(this.output, { name: "messageType" })
-                };
-
-                // Magic number 4 is for a <script>, taken from ScriptTextOutputCallback.java
-                if (options.type.value === "4") {
-                    result += renderPartial("ScriptTextOutput", {
-                        messageValue: options.message.value
-                    });
-                } else {
-                    result += renderPartial("TextOutput", {
-                        typeValue: options.type.value,
-                        messageValue: options.message.value
-                    });
-                }
-                break;
-            case "ConfirmationCallback":
-                options = _.find(this.output, { name: "options" });
-
-                if (options && options.value !== undefined) {
-                    // if there is only one option then mark it as default.
-                    defaultOption = options.value.length > 1
-                        ? _.find(this.output, { name: "defaultOption" }) : { "value": 0 };
-
-                    _.each(options.value, function (option, key) {
-                        btnClass = (defaultOption && defaultOption.value === key) ? "btn-primary" : "btn-default";
-                        result += renderPartial("Confirmation", {
-                            btnClass,
-                            key,
-                            option
-                        });
-                    });
-                }
-                break;
-            case "ChoiceCallback":
-                options = _.find(this.output, { name: "choices" });
-
-                if (options && options.value !== undefined) {
-                    result += renderPartial("Choice", {
-                        values: _.map(options.value, function (option, key) {
-                            return {
-                                active: self.input.value === key,
-                                key,
-                                value: option
-                            };
-                        })
-                    });
-                }
-                break;
-            case "HiddenValueCallback": result += renderPartial("HiddenValue"); break;
-            case "RedirectCallback": result += renderPartial("Redirect"); break;
-            case "PollingWaitCallback": result += renderPartial("PollingWait"); break;
-            default: result += renderPartial("Default"); break;
-        }
-
-        return new Handlebars.SafeString(result);
+        return renderCallback.call(this, {});
     });
 
     Handlebars.registerHelper("intendedRealmParameter", () => {

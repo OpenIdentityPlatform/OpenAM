@@ -12,28 +12,102 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  * Copyright 2015-2016 ForgeRock AS.
+ * Portions copyright 2026 3A Systems, LLC.
  */
 
 
 define([
     "jquery",
+    "lodash",
     "org/forgerock/commons/ui/common/main/AbstractView",
+    "org/forgerock/commons/ui/common/main/Router",
     "org/forgerock/commons/ui/common/util/URIUtils",
+    "org/forgerock/openam/ui/user/login/loginRendering",
     "org/forgerock/openam/ui/user/login/tokens/SessionToken",
     "org/forgerock/openam/ui/user/login/tokens/AuthenticationToken"
-], ($, AbstractView, URIUtils, SessionToken, AuthenticationToken) => {
+], ($, _, AbstractView, Router, URIUtils, loginRendering, SessionToken, AuthenticationToken) => {
 
     var LoginFailureView = AbstractView.extend({
         template: "templates/openam/ReturnToLoginTemplate.html",
         baseTemplate: "templates/common/LoginBaseTemplate.html",
         data: {},
-        render () {
+        showRetry (args) {
+            const route = Router.configuration.routes.loginFailure;
+            const expected = loginRendering.routeArguments(route);
+            if (!expected) {
+                return;
+            }
+
+            // A previous configuration check may finish on the same route with different parameters.
+            // Router applies defaults before ViewManager decodes the arguments passed to render.
+            if (args) {
+                if (args.length !== expected.length ||
+                    expected.some((value, i) => decodeURIComponent(value || "") !== args[i])) {
+                    return;
+                }
+            }
+
+            if (this._failureRender) {
+                this._failureRender.removePanel();
+            }
+
+            const params = URIUtils.getCurrentFragmentQueryString();
+            const generation = { params: params ? `&${params}` : "" };
+            this._failureRender = generation;
+
+            generation.current = () => this._failureRender === generation &&
+                _.isEqual(loginRendering.routeArguments(route), expected);
+
+            const retry = () => {
+                if (!generation.current()) {
+                    return;
+                }
+                window.history.replaceState(window.history.state, "", `#login/${generation.params}`);
+                window.location.reload();
+            };
+
+            const panel = loginRendering.error(retry, false);
+            generation.panel = panel;
+            // The base template replaces the wrapper's contents before the failure template is ready.
+            $("#wrapper").after(panel);
+
+            const onNavigation = () => {
+                if (!generation.current()) {
+                    generation.removePanel();
+                }
+            };
+
+            generation.removePanel = () => {
+                panel.remove();
+                $(window).off("hashchange", onNavigation);
+                if (this._failureRender === generation) {
+                    delete this._failureRender;
+                }
+            };
+
+            $(window).on("hashchange", onNavigation);
+            return generation;
+        },
+        render (args) {
+            const generation = this.showRetry(args);
+            if (!generation || !generation.current()) {
+                return;
+            }
+
             SessionToken.remove();
             AuthenticationToken.remove();
-            const params = URIUtils.getCurrentFragmentQueryString();
-            this.data.params = params ? `&${params}` : "";
+            this.data.params = generation.params;
             this.data.title = $.t("openam.authentication.unavailable");
-            this.parentRender();
+
+            loginRendering.render(this, generation.current)
+                .done(generation.removePanel)
+                .fail(() => {
+                    if (generation.current()) {
+                        generation.panel.trigger("focus");
+                    } else {
+                        generation.removePanel();
+                    }
+                });
         }
     });
 
