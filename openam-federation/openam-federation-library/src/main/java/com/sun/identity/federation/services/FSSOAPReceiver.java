@@ -24,7 +24,7 @@
  *
  * $Id: FSSOAPReceiver.java,v 1.7 2008/06/25 05:46:56 qcheng Exp $
  *
- * Portions Copyrighted 2025-2026 3A Systems LLC.
+ * Portions Copyright 2025-2027 3A Systems, LLC.
  */
 
 
@@ -1167,7 +1167,7 @@ public class FSSOAPReceiver extends HttpServlet {
             }
 
             X509Certificate cert = KeyUtil.getVerificationCert(
-                remoteDesc, remoteEntityId, true);
+                remoteDesc, remoteEntityId, IFSConstants.SP.equalsIgnoreCase(hostedRole));
             
             if (!FSServiceUtils.isSignatureVerificationRequired() ||
                 verifyRequestSignature(elt, terminationMsg, cert))
