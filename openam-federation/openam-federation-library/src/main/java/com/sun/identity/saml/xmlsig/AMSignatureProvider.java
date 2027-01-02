@@ -25,7 +25,7 @@
  * $Id: AMSignatureProvider.java,v 1.11 2009/08/29 03:06:47 mallas Exp $
  *
  * Portions Copyrighted 2013-2016 ForgeRock AS.
- * Portions Copyright 2026 3A Systems, LLC.
+ * Portions Copyright 2026-2027 3A Systems, LLC.
  */
 
 package com.sun.identity.saml.xmlsig;
@@ -516,10 +516,8 @@ public class AMSignatureProvider implements SignatureProvider {
                     SAMLUtilsCommon.bundle.getString("invalidIDAttribute"));  
             }
             
-            // Set the ID attribute if idAttrName is not the default.
-            if (!idAttrName.equals(DEF_ID_ATTRIBUTE)) {
-                root.setIdAttribute(idAttrName, true);
-            }
+            // Santuario resolves the reference through getElementById, even for lowercase "id".
+            root.setIdAttribute(idAttrName, true);
             if (StringUtils.isBlank(algorithm)) {
                 algorithm = getKeyAlgorithm(privateKey);
             }    
