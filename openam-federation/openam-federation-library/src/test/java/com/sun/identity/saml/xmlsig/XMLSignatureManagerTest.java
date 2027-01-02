@@ -13,11 +13,16 @@
  * Header, with the fields enclosed by brackets [] replaced by your own identifying
  * information: "Portions copyright [year] [name of copyright owner]".
  *
- * Portions Copyright 2026 3A Systems, LLC.
+ * Portions Copyright 2026-2027 3A Systems, LLC.
  */
 
 package com.sun.identity.saml.xmlsig;
 
+import com.sun.identity.federation.common.IFSConstants;
+import com.sun.identity.federation.message.FSLogoutNotification;
+import com.sun.identity.federation.services.FSSOAPService;
+import com.sun.identity.federation.services.util.FSServiceUtils;
+import com.sun.identity.saml.assertion.NameIdentifier;
 import com.sun.identity.saml2.common.SAML2Constants;
 import com.sun.identity.saml2.common.SAML2Utils;
 import com.sun.identity.security.EncodeAction;
@@ -56,6 +61,7 @@ public class XMLSignatureManagerTest {
     private static final String SIGNED_XML_DOCUMENT = "signeddocument.xml";
 
     private static final String ID_ATTRIBUTE_VALUE = "signme";
+    private static final String LOGOUT_REQUEST_ID = "logout-request";
     private static final String RESPONSE_ID = "ResponseID";
 
     private XMLSignatureManager xmlSignatureManager;
@@ -67,6 +73,35 @@ public class XMLSignatureManagerTest {
                 new AMKeyProvider(true, KEY_STORE_FILE, KEY_STORE_PASS, KEY_STORE_TYPE, DEFAULT_PRIVATE_KEY_PASS);
         SignatureProvider signatureProvider = new AMSignatureProvider();
         xmlSignatureManager = XMLSignatureManager.getInstance(keyProvider, signatureProvider);
+    }
+
+    @DataProvider
+    public Object[][] soapLogoutIds() {
+        return new Object[][]{
+                {IFSConstants.FF_11_PROTOCOL_MINOR_VERSION, IFSConstants.ID, IFSConstants.LOGOUTID},
+                {IFSConstants.FF_12_PROTOCOL_MINOR_VERSION, IFSConstants.REQUEST_ID, LOGOUT_REQUEST_ID}
+        };
+    }
+
+    @Test(dataProvider = "soapLogoutIds")
+    public void signsSoapLogoutWithoutCallerRegisteringId(int minorVersion, String idAttribute, String id)
+            throws Exception {
+        FSLogoutNotification request = new FSLogoutNotification(LOGOUT_REQUEST_ID, "https://example.org/idp",
+                new NameIdentifier("user"), null);
+        request.setMinorVersion(minorVersion);
+        request.setID(IFSConstants.LOGOUTID);
+        Document doc = (Document) FSServiceUtils.createSOAPDOM(
+                FSSOAPService.getInstance().bind(request.toXMLString(true, true)));
+
+        Element signed = xmlSignatureManager.signXML(doc, DEFAULT_PRIVATE_KEY_ALIAS, null, idAttribute, id,
+                false, "//*[local-name()='ProviderID']");
+
+        Assert.assertSame(signed.getParentNode(), doc.getElementsByTagNameNS("*", IFSConstants.LOGOUT_REQUEST).item(0));
+        Assert.assertSame(signed.getNextSibling(), doc.getElementsByTagNameNS("*", IFSConstants.PROVIDER_ID).item(0));
+        XMLSignature signature = new XMLSignature(signed, "");
+        Assert.assertEquals(signature.getSignedInfo().item(0).getURI(), "#" + id);
+        Assert.assertTrue(signature.checkSignatureValue(xmlSignatureManager.getKeyProvider()
+                .getPublicKey(DEFAULT_PRIVATE_KEY_ALIAS)));
     }
 
     @DataProvider
